@@ -41,7 +41,7 @@ export class ModalSimilares {
 
   /** Botón de cierre del encabezado. Su nombre accesible es "Close" (el de Chakra, sin traducir). */
   get botonCerrar(): Locator {
-    return this.root.getByRole('button', { name: /^(close|cerrar)$/i });
+    return this.root.getByRole('button', { name: /^(close|cerrar|cerrar productos similares)$/i });
   }
 
   /** "Estás reemplazando:" + miniatura y "Marca | Nombre" del producto sin stock. */
@@ -56,6 +56,46 @@ export class ModalSimilares {
 
   get botonReemplazar(): Locator {
     return this.root.getByRole('button', { name: /reemplazar productos?/i });
+  }
+
+  /** "Marca | Nombre" de cada similar listado (sin el producto que se reemplaza). */
+  async nombresDeSimilares(): Promise<string[]> {
+    const lineas = (await this.root.innerText()).split('\n').map((l) => l.trim()).filter((l) => / \| /.test(l));
+    return lineas.slice(1);
+  }
+
+  /** Bloque "En carro N un." de un similar ya seleccionado dentro del modal. */
+  get bloquesEnCarro(): Locator {
+    return this.root.getByText(/^en carro$/i);
+  }
+
+  get botonesQuitar(): Locator {
+    return this.root.getByRole('button', { name: /^quitar del carro$/i });
+  }
+
+  get botonesAumentar(): Locator {
+    return this.root.getByRole('button', { name: /^aumentar cantidad$/i });
+  }
+
+  /**
+   * Gesto de deslizar el panel inferior hacia abajo, desde su encabezado, con toques reales del
+   * navegador (CDP; solo Chromium y con `hasTouch`).
+   */
+  async deslizarAbajo(): Promise<void> {
+    const caja = await this.root.boundingBox();
+    const vp = this.page.viewportSize();
+    if (!caja || !vp) throw new Error('El modal no tiene recuadro: no está renderizado');
+    const x = Math.round(caja.x + caja.width / 2);
+    const y0 = Math.round(caja.y + 20);
+    const y1 = vp.height - 5;
+    const cdp = await this.page.context().newCDPSession(this.page);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: y0 }] });
+    for (let i = 1; i <= 12; i++) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: Math.round(y0 + ((y1 - y0) * i) / 12) }] });
+      await this.page.waitForTimeout(16);
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await cdp.detach();
   }
 
   async esperarAbierto(): Promise<this> {

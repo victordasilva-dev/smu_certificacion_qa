@@ -100,9 +100,15 @@ export class ShelfSimplificadaItem {
         const r = el.getBoundingClientRect();
         return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
       };
-      const cuc = [...shelf.querySelectorAll('*')].find(
+      // La cucarda repite su texto en un hijo de 0x0 (la versión recortada); se toma el que tiene tamaño.
+      const conTexto = [...shelf.querySelectorAll('*')].filter(
         (e) => e.children.length === 0 && (e.textContent ?? '').trim().toLowerCase() === t.toLowerCase(),
       );
+      const cuc =
+        conTexto.find((e) => {
+          const r = e.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        }) ?? conTexto[0];
       return {
         cucarda: cuc ? caja(cuc) : null,
         imagen: caja(shelf.querySelector('img')!),

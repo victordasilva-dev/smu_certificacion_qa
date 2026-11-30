@@ -30,6 +30,7 @@ export interface CucardaRenderizada {
   alto: number;
   colorTexto: string;
   colorFondo: string;
+  colorBorde: string;
   radio: string;
   fontSize: string;
   textOverflow: string;
@@ -87,8 +88,9 @@ export class ShelfProducto {
     return this.root.locator('button[aria-label="Guardar en favoritos"]');
   }
 
+  /** Las imágenes visibles: en Mobile el shelf es un carrusel y sus primeras `<img>` miden 0x0. */
   get imagen(): Locator {
-    return this.root.locator('img');
+    return this.root.locator('img').filter({ visible: true });
   }
 
   /**
@@ -98,7 +100,7 @@ export class ShelfProducto {
    * "Imagen no disponible". Por eso el fallback se comprueba con este locator y no con el `src`.
    */
   get imagenNoDisponible(): Locator {
-    return this.root.locator('[role="img"][aria-label="Imagen no disponible"]');
+    return this.root.locator('[role="img"][aria-label="Imagen no disponible"]').filter({ visible: true });
   }
 
   /** Nombre del producto: un `button` con "Marca | Nombre". No es un `<a>`. */
@@ -204,7 +206,7 @@ export class ShelfProducto {
    */
   async cucardas(): Promise<{ texto: string; dx: number; dy: number }[]> {
     return this.root.evaluate((shelf) => {
-      const img = shelf.querySelector('img') ?? shelf.querySelector('[role="img"]');
+      const img = ([...shelf.querySelectorAll('img,[role="img"]')].find((i) => i.getBoundingClientRect().width > 0) ?? shelf.querySelector('img')) ?? shelf.querySelector('[role="img"]');
       if (!img) return [];
       const ri = img.getBoundingClientRect();
       const hojas = [...shelf.querySelectorAll('p,div,span')].filter(
@@ -251,7 +253,7 @@ export class ShelfProducto {
         (e) => e.children.length === 0 && (e.textContent ?? '').trim(),
       );
       const texto = (el: Element) => (el.textContent ?? '').trim();
-      const img = shelf.querySelector('img') ?? shelf.querySelector('[role="img"]');
+      const img = ([...shelf.querySelectorAll('img,[role="img"]')].find((i) => i.getBoundingClientRect().width > 0) ?? shelf.querySelector('img')) ?? shelf.querySelector('[role="img"]');
       const ri = img?.getBoundingClientRect();
       const cucarda =
         hojas.find((e) => {
@@ -283,7 +285,7 @@ export class ShelfProducto {
   async galeriaDesplazable(): Promise<{ scrollWidth: number; clientWidth: number }> {
     return this.root.evaluate((shelf) => {
       const cand = [...shelf.querySelectorAll('div')].find((d) => d.scrollWidth > d.clientWidth + 5);
-      const img = shelf.querySelector('img');
+      const img = ([...shelf.querySelectorAll('img,[role="img"]')].find((i) => i.getBoundingClientRect().width > 0) ?? shelf.querySelector('img'));
       const base = cand ?? img?.parentElement ?? shelf;
       return { scrollWidth: base.scrollWidth, clientWidth: base.clientWidth };
     });
@@ -341,7 +343,7 @@ export class ShelfProducto {
     desborda: boolean;
   } | null> {
     return this.root.evaluate((shelf) => {
-      const img = shelf.querySelector('img') ?? shelf.querySelector('[role="img"]');
+      const img = ([...shelf.querySelectorAll('img,[role="img"]')].find((i) => i.getBoundingClientRect().width > 0) ?? shelf.querySelector('img')) ?? shelf.querySelector('[role="img"]');
       if (!img) return null;
       const ri = img.getBoundingClientRect();
       const el = [...shelf.querySelectorAll('div,span,p')].find((e) => {
@@ -391,6 +393,40 @@ export class ShelfProducto {
     );
   }
 
+  /** Todas las shelves del SKU: los carruseles repiten slides, algunas fuera de pantalla. */
+  static todasPorSku(page: Page, sku: string): Locator {
+    return ShelfProducto.todos(page).filter({ has: page.locator(`img[src*="${sku}"], a[href*="${sku}"]`) });
+  }
+
+  /**
+   * La shelf del SKU que se ve entera en pantalla. Si ninguna lo está, mueve su carrusel con las
+   * flechas "Anterior"/"Siguiente" (los carruseles se desplazan con `transform`, así que
+   * `scrollIntoView` no los mueve).
+   */
+  static async enPantallaPorSku(page: Page, sku: string): Promise<ShelfProducto> {
+    const todas = ShelfProducto.todasPorSku(page, sku);
+    for (let paso = 0; paso < 30; paso += 1) {
+      const n = await todas.count();
+      const ancho = page.viewportSize()!.width;
+      for (let i = 0; i < n; i += 1) {
+        await todas.nth(i).evaluate((e) => e.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }));
+        await page.waitForTimeout(300);
+        const r = await todas.nth(i).boundingBox();
+        if (r && r.x >= 0 && r.x + r.width <= ancho + 1) return new ShelfProducto(page, todas.nth(i));
+      }
+      if (n === 0) break;
+      await todas.first().evaluate((e) => {
+        const haciaAtras = e.getBoundingClientRect().x < 0;
+        for (let p = e.parentElement; p; p = p.parentElement) {
+          const b = p.querySelector<HTMLElement>(`button[aria-label="${haciaAtras ? 'Anterior' : 'Siguiente'}"]`);
+          if (b) return b.click();
+        }
+      });
+      await page.waitForTimeout(900);
+    }
+    throw new Error(`el SKU ${sku} no se pudo dejar entero en pantalla en ningún carrusel`);
+  }
+
   /**
    * Las cucardas del shelf con su geometría y su estilo resueltos sobre el render real.
    *
@@ -400,37 +436,66 @@ export class ShelfProducto {
    * que `cucardas()` barre cualquier hoja de texto y por eso necesita una lista de exclusiones.
    *
    * No se ancla en la clase (`css-9q7wso`): la genera chakra y cambia con cada build.
+   *
+   * Desde el build de noviembre de 2026 el elemento absoluto ya no es la cucarda: es una franja de
+   * alto 0 y del ancho de la imagen que agrupa la cucarda y el botón de favoritos. La cucarda es el
+   * recuadro estático con borde o fondo propio que vive dentro de esa franja, y su texto visible es
+   * el del hijo con tamaño (el otro hijo, de 0x0, lleva la versión recortada del texto). Tomar la
+   * franja daba la cucarda por cruzada con favoritos. Se aceptan las dos formas.
    */
   async cucardasDetalladas(tolerarDesborde = false): Promise<CucardaRenderizada[]> {
     return this.root.evaluate((shelf, tolerar) => {
-      const img = shelf.querySelector('img') ?? shelf.querySelector('[role="img"]');
+      const img = ([...shelf.querySelectorAll('img,[role="img"]')].find((i) => i.getBoundingClientRect().width > 0) ?? shelf.querySelector('img')) ?? shelf.querySelector('[role="img"]');
       if (!img) return [];
       const ri = img.getBoundingClientRect();
       const fav = shelf.querySelector('button[aria-label="Guardar en favoritos"]')?.getBoundingClientRect();
-      return [...shelf.querySelectorAll('div,span,p')]
-        .filter((e) => {
-          const cs = getComputedStyle(e);
-          const r = e.getBoundingClientRect();
-          return (
-            cs.position === 'absolute' &&
-            (e.textContent ?? '').trim() !== '' &&
-            r.top >= ri.top - 2 &&
-            r.bottom <= ri.bottom + 2 &&
-            r.left >= ri.left - 2 &&
-            (tolerar ? r.left <= ri.right : r.right <= ri.right + 2)
-          );
-        })
+      const dentroDeImagen = (r: DOMRect) =>
+        r.width > 0 &&
+        r.height > 0 &&
+        r.top >= ri.top - 2 &&
+        r.bottom <= ri.bottom + 2 &&
+        r.left >= ri.left - 2 &&
+        (tolerar ? r.left <= ri.right : r.right <= ri.right + 2);
+      const conRecuadro = (cs: CSSStyleDeclaration) =>
+        parseFloat(cs.borderTopWidth) > 0 || !/rgba\(0, 0, 0, 0\)|transparent/.test(cs.backgroundColor);
+      const candidatas = new Set<Element>();
+      for (const e of shelf.querySelectorAll('div,span,p')) {
+        const cs = getComputedStyle(e);
+        if (cs.position !== 'absolute' || (e.textContent ?? '').trim() === '') continue;
+        const r = e.getBoundingClientRect();
+        if (dentroDeImagen(r) && !e.querySelector('button')) {
+          candidatas.add(e);
+          continue;
+        }
+        // Franja contenedora: la cucarda es el recuadro con borde o fondo que lleva el texto.
+        for (const h of e.querySelectorAll('div,span,p')) {
+          if (h.querySelector('button') || (h.textContent ?? '').trim() === '') continue;
+          if (dentroDeImagen(h.getBoundingClientRect()) && conRecuadro(getComputedStyle(h))) {
+            candidatas.add(h);
+            break;
+          }
+        }
+      }
+      const textoVisible = (e: Element) => {
+        const hojas = [...e.querySelectorAll('span,p')].filter((h) => {
+          const r = h.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && h.children.length === 0 && (h.textContent ?? '').trim() !== '';
+        });
+        return (hojas.length ? hojas.map((h) => h.textContent ?? '').join(' ') : e.textContent ?? '').trim();
+      };
+      return [...candidatas]
         .map((e) => {
           const r = e.getBoundingClientRect();
           const cs = getComputedStyle(e);
           return {
-            texto: (e.textContent ?? '').trim(),
+            texto: textoVisible(e),
             dx: Math.round(r.left - ri.left),
             dy: Math.round(r.top - ri.top),
             ancho: Math.round(r.width),
             alto: Math.round(r.height),
             colorTexto: cs.color,
             colorFondo: cs.backgroundColor,
+            colorBorde: cs.borderTopColor,
             radio: cs.borderRadius,
             fontSize: cs.fontSize,
             textOverflow: cs.textOverflow,
@@ -452,7 +517,7 @@ export class ShelfProducto {
    */
   async ocupacionDeLaImagen(): Promise<OcupacionDeLaImagen> {
     return this.root.evaluate((shelf) => {
-      const img = (shelf.querySelector('img') ?? shelf.querySelector('[role="img"]')) as HTMLElement | null;
+      const img = (([...shelf.querySelectorAll('img,[role="img"]')].find((i) => i.getBoundingClientRect().width > 0) ?? shelf.querySelector('img')) ?? shelf.querySelector('[role="img"]')) as HTMLElement | null;
       if (!img) throw new Error('El shelf no tiene imagen ni placeholder');
       const ri = img.getBoundingClientRect();
       const rc = (img.parentElement ?? img).getBoundingClientRect();

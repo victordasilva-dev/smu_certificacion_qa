@@ -66,7 +66,9 @@ async function casoFooterEnMiCuenta(page: Page, cp: string): Promise<void> {
   const saludo = page.getByText(/hola,/i).filter({ visible: true }).first();
   await expect(saludo, 'sesión iniciada: la página saluda al usuario').toBeVisible({ timeout: 15000 });
   const aceptar = page.getByRole('button', { name: /^aceptar$/i });
-  if (await aceptar.isVisible().catch(() => false)) await aceptar.click();
+  // El aviso de cookies aparece unos segundos después: se espera y se cierra para que no tape la evidencia.
+  await aceptar.waitFor({ state: 'visible', timeout: 10000 }).then(() => aceptar.click()).catch(() => {});
+  await aceptar.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
   await home.capturarEvidencia(cp, 3, 'Mi cuenta con la sesion iniciada');
 
   // Pasos 4 y 5 — scroll hasta el final y visualizar el footer.
@@ -75,7 +77,8 @@ async function casoFooterEnMiCuenta(page: Page, cp: string): Promise<void> {
   // por él para que el caso termine con sus aserciones y no con un timeout.
   await f.root.scrollIntoViewIfNeeded({ timeout: 10000 }).catch(() => {});
   await page.waitForTimeout(800);
-  const alto = await f.root.evaluate((e) => Math.round(e.getBoundingClientRect().height)).catch(() => 0);
+  // Sin footer en el DOM, `evaluate` esperaría hasta agotar el timeout del test: se cuenta primero.
+  const alto = (await f.root.count()) ? await f.root.evaluate((e) => Math.round(e.getBoundingClientRect().height)) : 0;
   test.info().annotations.push({ type: 'alto del footer', description: `${alto}px` });
   await expect.soft(f.root, 'el footer se muestra en Mi cuenta').toBeVisible({ timeout: 3000 });
   if (alto > 0) await home.capturarEvidencia(cp, 5, 'footer de Mi cuenta', { elemento: f.root });

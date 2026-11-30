@@ -10,6 +10,7 @@ import { HomePage } from './pages/HomePage';
 import { PDPPage } from './pages/PDPPage';
 import { PaginaHabilitada } from './pages/PaginaHabilitada';
 import { LoginModal } from './pages/LoginModal';
+import { MetodoEntregaModal } from './pages/MetodoEntregaModal';
 import { esperarOtp, marcaOtp } from './support/otp';
 import fs from 'fs';
 import path from 'path';
@@ -101,11 +102,28 @@ async function iniciarSesionComprador(page: Page, testData: Parameters<typeof to
 
 /** Pasos 1–2 de D/M-014: estado normal y "en carro". El tercero (sin stock) no tiene producto declarado. */
 async function casoEstadosLogueado(page: Page, testData: Parameters<typeof token>[0], cp: string) {
-  test.setTimeout(240000);
+  test.setTimeout(480000);
   await iniciarSesionComprador(page, testData);
+  await dejarFueraDelCarro(page, testData);
   await casoEstadoNormal(page, testData, cp + '-n', true);
   await casoEstadoEnCarro(page, testData, cp, true);
-  throw new Error('PRECONDICION_NO_DISPONIBLE: el paso 4 pide un producto con cucarda y sin stock y la fila no declara ninguno ({SKU_SIN_STOCK} no está en su Test data y en el ambiente tiene stock)');
+  // Paso 4: la fila declara {SKU_SIN_STOCK}, un producto con cucarda y sin stock.
+  await casoEstadoSinStock(page, testData, cp + '-s');
+}
+
+/**
+ * Preparación del estado normal: el carro de la cuenta persiste entre corridas, así que el SKU
+ * puede venir agregado de una ejecución anterior. Se lo saca del carro antes del paso 2.
+ */
+async function dejarFueraDelCarro(page: Page, testData: Parameters<typeof token>[0]) {
+  await abrirListado(page, declarado(testData, 'PLP_URL'));
+  const shelf = await shelfDelSku(page, declarado(testData, 'SKU_CYBER'));
+  for (let i = 0; i < 10 && (await shelf.cantidadEnCarro()) !== null; i += 1) {
+    const quitar = (await shelf.quitarDelCarro.count()) > 0 ? shelf.quitarDelCarro : shelf.disminuir;
+    await quitar.first().click();
+    await page.waitForTimeout(1500);
+  }
+  expect(await shelf.cantidadEnCarro(), 'el SKU quedó fuera del carro antes del paso 2').toBeNull();
 }
 
 /** El primer shelf del listado que lleva cucarda, o `null` si no hay ninguno. */
@@ -156,7 +174,7 @@ function afirmarEstiloAplicado(c: { colorTexto: string; colorFondo: string; text
 
 /** TC "cucarda visible en la PLP del SKU declarado": posición, texto y estilo. */
 async function casoCucardaEnPLP(page: Page, testData: Parameters<typeof token>[0], cp: string, textoEsperado: string) {
-  test.setTimeout(180000);
+  test.setTimeout(Math.max(test.info().timeout, 180000));
   const plp = await abrirListado(page, declarado(testData, 'PLP_URL'));
   await plp.capturarEvidencia(cp, 1, 'PLP declarada');
   const sku = declarado(testData, 'SKU_CYBER');
@@ -172,7 +190,7 @@ async function casoCucardaEnPLP(page: Page, testData: Parameters<typeof token>[0
 
 /** TC "máximo 1 cucarda y sin cruzarse con Favoritos". */
 async function casoMaximoUnaCucarda(page: Page, testData: Parameters<typeof token>[0], cp: string) {
-  test.setTimeout(180000);
+  test.setTimeout(Math.max(test.info().timeout, 180000));
   const plp = await abrirListado(page, declarado(testData, 'PLP_URL'));
   const shelf = await shelfDelSku(page, declarado(testData, 'SKU_CYBER'));
   await plp.capturarEvidencia(cp, 1, 'shelf del producto con cucarda', { elemento: shelf.root });
@@ -192,8 +210,16 @@ async function casoMaximoUnaCucarda(page: Page, testData: Parameters<typeof toke
 
 /** Agrega el producto al carro con reintento, como en B2C-59. */
 async function agregarYEsperar(shelf: ShelfProducto, intentos = 3): Promise<void> {
+  const page = shelf.root.page();
   for (let i = 0; i < intentos; i += 1) {
     await shelf.clicAgregar();
+    // Sin dirección de despacho la tienda no arma el carro: abre "Elige tu método de entrega".
+    const entrega = page.getByText(/elige tu método de entrega/i).first();
+    if (await entrega.isVisible({ timeout: 3000 }).catch(() => false)) {
+      throw new Error(
+        'PRECONDICION_NO_DISPONIBLE: agregar al carro pide una dirección de despacho y la fila no declara ninguna (al tocar "Agregar" se abre "Elige tu método de entrega")',
+      );
+    }
     try {
       await shelf.enCarro.waitFor({ state: 'visible', timeout: 12000 });
       return;
@@ -205,7 +231,7 @@ async function agregarYEsperar(shelf: ShelfProducto, intentos = 3): Promise<void
 
 /** TC "estado normal": Agregar visible y cucarda en su sitio. `sku` null = primer shelf con cucarda. */
 async function casoEstadoNormal(page: Page, testData: Parameters<typeof token>[0], cp: string, usarSku: boolean) {
-  test.setTimeout(180000);
+  test.setTimeout(Math.max(test.info().timeout, 180000));
   const plp = await abrirListado(page, declarado(testData, 'PLP_URL'));
   const shelf = usarSku ? await shelfDelSku(page, declarado(testData, 'SKU_CYBER')) : await primerShelfConCucarda(page);
   expect(shelf, 'la PLP declarada tiene un producto con cucarda').not.toBeNull();
@@ -219,9 +245,58 @@ async function casoEstadoNormal(page: Page, testData: Parameters<typeof token>[0
   await plp.capturarEvidencia(cp);
 }
 
+/** Precondición de invitado: deja aplicada la dirección de despacho declarada en la fila. */
+async function fijarDireccionInvitado(page: Page, direccion: string) {
+  const home = new PaginaHabilitada(page);
+  await home.goto();
+  await home.cookies.aceptarSiAparece();
+  await home.header.storeLocator.click();
+  const modal = await new MetodoEntregaModal(page).esperarAbierto();
+  const numero = direccion.match(/\d+/)![0];
+  await modal.fijarDireccionComoInvitado(direccion, new RegExp(`(?<!\\d)${numero}(?!\\d)`));
+}
+
+/** TC "Home y Colección": la misma cucarda en el carrusel y en la página de Colecciones. */
+async function casoHomeYColeccion(page: Page, testData: Parameters<typeof token>[0], cp: string) {
+  test.setTimeout(240000);
+  const sku = declarado(testData, 'SKU_CUCARDA_HOME');
+  const home = new PaginaHabilitada(page);
+  const medir = async (url: string, paso: number, donde: string) => {
+    await page.goto(url);
+    await home.cookies.aceptarSiAparece();
+    await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+    const todas = ShelfProducto.todasPorSku(page, sku);
+    for (let i = 0; i < 20 && (await todas.count()) === 0; i += 1) {
+      await page.mouse.wheel(0, 900);
+      await page.waitForTimeout(700);
+    }
+    await expect(todas.first(), `el SKU ${sku} está en ${donde}`).toBeAttached({ timeout: 30000 });
+    // La página sigue cargando bloques: se espera y se vuelve a ubicar el shelf antes de capturar.
+    await page.waitForTimeout(2500);
+    const shelf = await ShelfProducto.enPantallaPorSku(page, sku);
+    await expect(shelf.root, `el SKU ${sku} se ve en ${donde}`).toBeInViewport({ ratio: 0.9 });
+    // Captura del viewport: la de elemento vuelve a desplazar el carrusel y recorta otro producto.
+    await home.capturarEvidencia(cp, paso, `shelf del SKU en ${donde}`);
+    const c = await afirmarCucardaEnEsquina(shelf, donde);
+    afirmarEstiloAplicado(c);
+    return c;
+  };
+  const enHome = await medir(new URL('/', declarado(testData, 'BASE_URL')).toString(), 1, 'el carrusel del Home');
+  const enColeccion = await medir(declarado(testData, 'COLECCION_URL'), 3, 'la Colección');
+  test.info().annotations.push({ type: 'cucarda', description: JSON.stringify({ enHome, enColeccion }) });
+  expect(enColeccion.texto, 'mismo texto en Home y Colección').toBe(enHome.texto);
+  expect(enColeccion.colorTexto, 'mismo color de texto').toBe(enHome.colorTexto);
+  expect(enColeccion.colorFondo, 'mismo color de fondo').toBe(enHome.colorFondo);
+  expect(enColeccion.dx, 'misma posición horizontal').toBe(enHome.dx);
+  expect(enColeccion.dy, 'misma posición vertical').toBe(enHome.dy);
+  await home.capturarEvidencia(cp);
+}
+
 /** TC "estado en carro": la cucarda no se mueve ni se oculta al aparecer el stepper. */
 async function casoEstadoEnCarro(page: Page, testData: Parameters<typeof token>[0], cp: string, usarSku: boolean) {
-  test.setTimeout(180000);
+  test.setTimeout(Math.max(test.info().timeout, 180000));
+  // Como invitado la tienda no arma el carro sin dirección: se aplica la que declara la fila.
+  if (/-007$/.test(cp)) await fijarDireccionInvitado(page, declarado(testData, 'DIRECCION_DESPACHO_001'));
   const plp = await abrirListado(page, declarado(testData, 'PLP_URL'));
   const shelf = usarSku ? await shelfDelSku(page, declarado(testData, 'SKU_CYBER')) : await primerShelfConCucarda(page);
   expect(shelf, 'la PLP declarada tiene un producto con cucarda').not.toBeNull();
@@ -244,9 +319,62 @@ async function casoEstadoEnCarro(page: Page, testData: Parameters<typeof token>[
   await plp.capturarEvidencia(cp);
 }
 
+/** TC "estado sin stock": la cucarda convive con "Pronto disponible" sin solaparse. */
+async function casoEstadoSinStock(page: Page, testData: Parameters<typeof token>[0], cp: string) {
+  test.setTimeout(Math.max(test.info().timeout, 180000));
+  const plp = await abrirListado(page, declarado(testData, 'PLP_URL'));
+  await plp.capturarEvidencia(cp, 1, 'PLP declarada');
+  const sku = declarado(testData, 'SKU_SIN_STOCK');
+  const shelf = await shelfDelSku(page, sku);
+  await shelf.root.scrollIntoViewIfNeeded();
+  // Paso 2: etiqueta de sin stock y sin "Agregar".
+  const pronto = shelf.root.getByText(/pronto disponible/i).first();
+  await expect(pronto, 'el shelf muestra la etiqueta "Pronto disponible"').toBeVisible();
+  await expect(shelf.agregar, 'el shelf sin stock no muestra el botón "Agregar"').toHaveCount(0);
+  await plp.capturarEvidencia(cp, 2, `shelf del SKU ${sku} sin stock`, { elemento: shelf.root });
+  // Pasos 3 y 4: la cucarda sigue en la esquina y no se cruza con la etiqueta de sin stock.
+  const c = await afirmarCucardaEnEsquina(shelf, 'sin stock');
+  afirmarEstiloAplicado(c);
+  test.info().annotations.push({ type: 'cucarda', description: JSON.stringify(c) });
+  const caja = await shelf.caja(pronto);
+  const img = await shelf.caja(shelf.imagen.first());
+  const cuc = { left: img.left + c.dx, top: img.top + c.dy, right: img.left + c.dx + c.ancho, bottom: img.top + c.dy + c.alto };
+  const solapa = !(
+    cuc.right <= caja.left ||
+    cuc.left >= caja.left + caja.width ||
+    cuc.bottom <= caja.top ||
+    cuc.top >= caja.top + caja.height
+  );
+  expect(solapa, 'la cucarda y "Pronto disponible" no se solapan').toBe(false);
+  await plp.capturarEvidencia(cp, 3, `cucarda "${c.texto}" junto a "Pronto disponible"`, { elemento: shelf.imagen.first() });
+  await plp.capturarEvidencia(cp);
+}
+
+/** TC "prioridad promoción > categoría": gana el label de la promoción, con sus colores. */
+async function casoPrioridadPromocion(page: Page, testData: Parameters<typeof token>[0], cp: string) {
+  test.setTimeout(300000);
+  await iniciarSesionComprador(page, testData);
+  const plp = await abrirListado(page, declarado(testData, 'PLP_IMPERDIBLES_URL'));
+  await plp.capturarEvidencia(cp, 1, 'PLP de la categoria con label activo');
+  const sku = declarado(testData, 'SKU_CUCARDA_PRIORIDAD');
+  const shelf = await ShelfProducto.enPantallaPorSku(page, sku);
+  await plp.capturarEvidencia(cp, 2, 'shelf del producto con ambos labels');
+  const c = await afirmarCucardaEnEsquina(shelf, 'producto con label de categoria y de promocion');
+  test.info().annotations.push({ type: 'cucarda', description: JSON.stringify(c) });
+  const visto = c.texto.replace(/(\.\.\.|…)$/, '').trim();
+  const promo = declarado(testData, 'CUCARDA_TEXTO_PROMO');
+  const categoria = declarado(testData, 'CUCARDA_TEXTO_CATEGORIA');
+  expect(promo.startsWith(visto) && visto.length > 0, `la cucarda "${c.texto}" corresponde al texto de la promoción "${promo}"`).toBe(true);
+  expect(categoria.startsWith(visto), `la cucarda no muestra el texto de la categoría "${categoria}"`).toBe(false);
+  expect(c.colorFondo, 'fondo de la promoción (#FFFFFF)').toBe('rgb(255, 255, 255)');
+  expect(c.colorTexto, 'color de texto de la promoción (#000000)').toBe('rgb(0, 0, 0)');
+  expect(c.colorBorde, 'borde de la promoción (#CF010B)').toBe('rgb(207, 1, 11)');
+  await plp.capturarEvidencia(cp);
+}
+
 /** TC de truncado: el texto largo debe verse cortado con "..." dentro del máximo del canal. */
 async function casoTruncado(page: Page, testData: Parameters<typeof token>[0], cp: string, maximo: number) {
-  test.setTimeout(180000);
+  test.setTimeout(Math.max(test.info().timeout, 180000));
   const plp = await abrirListado(page, declarado(testData, 'PLP_URL'));
   const sku = declarado(testData, 'SKU_CUCARDA_LARGA');
   const shelf = await shelfDelSku(page, sku);
@@ -274,11 +402,14 @@ async function casoModalBuscador(
   ff: FormFactor,
   terminoDeSrp: boolean,
 ) {
-  test.setTimeout(180000);
+  test.setTimeout(Math.max(test.info().timeout, 180000));
   const sku = declarado(testData, 'SKU_CYBER');
   let termino: string;
   if (terminoDeSrp) {
-    termino = new URL(declarado(testData, 'SRP_URL')).searchParams.get('q') ?? '';
+    // La planilla declara el término en {SEARCH_CUCARDA}; las versiones anteriores lo sacaban de {SRP_URL}.
+    termino = token(testData, 'SEARCH_CUCARDA')
+      ? declarado(testData, 'SEARCH_CUCARDA')
+      : (new URL(declarado(testData, 'SRP_URL')).searchParams.get('q') ?? '');
   } else {
     const pdp = await new PDPPage(page).abrir(sku);
     termino = (await pdp.nombreDelProducto.innerText()).trim().split(' ').slice(0, 3).join(' ');
@@ -307,7 +438,7 @@ async function casoModalBuscador(
 
 /** TC "SRP desde el buscador en Mobile": entrar a la SRP con Enter y ver la cucarda. */
 async function casoSrpDesdeBuscador(page: Page, testData: Parameters<typeof token>[0], cp: string, ff: FormFactor) {
-  test.setTimeout(180000);
+  test.setTimeout(Math.max(test.info().timeout, 180000));
   const sku = declarado(testData, 'SKU_CYBER');
   const pdp = await new PDPPage(page).abrir(sku);
   const termino = (await pdp.nombreDelProducto.innerText()).trim().split(' ').slice(0, 3).join(' ');
@@ -533,9 +664,21 @@ test.describe('B2C-65 — Cucarda en la shelf de producto', () => {
       await casoEstadoNormal(page, testData, cp, true);
     });
 
+    test('TC-65-D-003 · Cucarda visible en Carrusel y Colecciones con estilo configurado (Desktop)', async ({ page, testData }) => {
+      await casoHomeYColeccion(page, testData, 'TC-65-D-003');
+    });
+
     test('TC-65-D-007 · Cucarda visible en estado \'en carro\' (controles de cantidad visibles) (Desktop)', async ({ page, testData }) => {
       const cp = 'TC-65-D-007';
       await casoEstadoEnCarro(page, testData, cp, true);
+    });
+
+    test('TC-65-D-015 · Priorización: label de promoción tiene precedencia sobre label de categoría en storefront (Desktop)', { tag: '@otp' }, async ({ page, testData }) => {
+      await casoPrioridadPromocion(page, testData, 'TC-65-D-015');
+    });
+
+    test('TC-65-D-008 · Cucarda visible en estado \'sin stock\' (etiqueta \'Pronto disponible\') (Desktop)', async ({ page, testData }) => {
+      await casoEstadoSinStock(page, testData, 'TC-65-D-008');
     });
 
     test('TC-65-D-009 · Texto de cucarda >20 caracteres se trunca con \'...\' en Desktop (Desktop)', async ({ page, testData }) => {
@@ -625,9 +768,21 @@ test.describe('B2C-65 — Cucarda en la shelf de producto', () => {
       await casoEstadoNormal(page, testData, cp, false);
     });
 
+    test('TC-65-M-003 · Cucarda visible en Carrusel y Colecciones con estilo configurado (Mobile)', async ({ page, testData }) => {
+      await casoHomeYColeccion(page, testData, 'TC-65-M-003');
+    });
+
     test('TC-65-M-007 · Cucarda visible en estado \'en carro\' (controles de cantidad visibles) (Mobile)', async ({ page, testData }) => {
       const cp = 'TC-65-M-007';
       await casoEstadoEnCarro(page, testData, cp, false);
+    });
+
+    test('TC-65-M-015 · Priorización: label de promoción tiene precedencia sobre label de categoría en storefront (Mobile)', { tag: '@otp' }, async ({ page, testData }) => {
+      await casoPrioridadPromocion(page, testData, 'TC-65-M-015');
+    });
+
+    test('TC-65-M-008 · Cucarda visible en estado \'sin stock\' (etiqueta \'Pronto disponible\') (Mobile)', async ({ page, testData }) => {
+      await casoEstadoSinStock(page, testData, 'TC-65-M-008');
     });
 
     test('TC-65-M-009 · Texto de cucarda >15 caracteres se trunca con \'...\' en Mobile (Mobile)', async ({ page, testData }) => {

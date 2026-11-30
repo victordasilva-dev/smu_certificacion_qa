@@ -1,6 +1,6 @@
 import { Page } from '@playwright/test';
 import { test, expect, token } from './support/fixtures';
-import { DESKTOP } from './support/viewports';
+import { DESKTOP, MOBILE } from './support/viewports';
 import { ListadoProductos } from './pages/ListadoProductos';
 import { PanelFiltros } from './pages/PanelFiltros';
 
@@ -62,6 +62,131 @@ async function seccionDeEstilos(
   const estilos = secciones.find((s) => ESTILOS.test(s.nombre));
   if (!estilos) throw new Error('El panel no ofrece la sección "Estilos de alimentación"');
   return estilos;
+}
+
+type Datos = Parameters<typeof token>[0];
+
+/** La píldora que nombra el token: el Excel puede traer la etiqueta ("Libre de maní") o el código ("libreMariscos"). */
+function etiquetaDe(testData: Datos, nombre: 'ESTILO_ALIMENTACION_A' | 'ESTILO_ALIMENTACION_B'): RegExp {
+  const v = token(testData, nombre);
+  if (!v) throw new Error(`Falta {${nombre}} en el Excel de data: el TC lo declara`);
+  const texto = v.replace(/^libre(?=[A-Z])/, 'Libre de ').trim();
+  return new RegExp(`^${texto}$`, 'i');
+}
+
+/** PLP de {PLP_URL_ESTILOS_ALIMENTACION} con el panel abierto y la sección de estilos desplegada. */
+async function listadoConEstilos(page: Page, testData: Datos, expandir = true) {
+  const valor = token(testData, 'PLP_URL_ESTILOS_ALIMENTACION');
+  if (!valor) throw new Error('Falta {PLP_URL_ESTILOS_ALIMENTACION} en el Excel de data: el TC lo declara');
+  const url = new URL(valor);
+  const listado = new ListadoProductos(page, `${url.pathname.slice(1)}${url.search}`);
+  await listado.goto();
+  const total = await listado.conteoDeclarado();
+  const panel = await listado.abrirPanelDeFiltros();
+  if (expandir) await panel.expandirSeccion(ESTILOS);
+  return { listado, panel, total };
+}
+
+type Panel = Awaited<ReturnType<typeof listadoConEstilos>>['panel'];
+
+async function foto(panel: Panel) {
+  const pildoras = await panel.estadoDePildoras(ESTILOS);
+  return {
+    pildoras,
+    seleccionadas: pildoras.filter((p) => p.seleccionada).map((p) => p.etiqueta),
+    badge: (await seccionDeEstilos(panel)).badge,
+    chips: (await panel.chips.allInnerTexts()).map((c) => c.trim()),
+    conteo: await panel.conteoDelBoton(),
+  };
+}
+
+/** Las píldoras A, B y una tercera distinta, por su etiqueta en pantalla. */
+async function tresPildoras(panel: Panel, testData: Datos): Promise<[string, string, string]> {
+  const todas = await panel.etiquetasDePildoras(ESTILOS);
+  const a = todas.find((t) => etiquetaDe(testData, 'ESTILO_ALIMENTACION_A').test(t));
+  const b = todas.find((t) => etiquetaDe(testData, 'ESTILO_ALIMENTACION_B').test(t));
+  if (!a || !b || todas.length < 3) throw new Error(`PRECONDICION_NO_DISPONIBLE: la PLP no ofrece los estilos declarados (ofrece: ${todas.join(', ')})`);
+  // Como tercera se toma una con icono: que alguna píldora no lo tenga lo certifica M-002.
+  const conIcono = (await panel.estadoDePildoras(ESTILOS)).filter((p) => p.tieneIcono).map((p) => p.etiqueta);
+  return [a, b, conIcono.find((t) => t !== a && t !== b)!];
+}
+
+const exacta = (t: string) => new RegExp(`^${t}$`, 'i');
+
+/** Color dominante del icono de una píldora, medido sobre sus píxeles pintados. */
+async function colorDelIcono(page: Page, panel: Panel, etiqueta: string): Promise<'rojo' | 'azul' | 'otro'> {
+  const png = await panel.pildorasDe(ESTILOS).filter({ hasText: exacta(etiqueta) }).locator('img').screenshot();
+  return page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height;
+    const g = c.getContext('2d')!;
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    let rojo = 0;
+    let azul = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i] - d[i + 2] > 60 && d[i] - d[i + 1] > 60) rojo++;
+      if (d[i + 2] - d[i] > 60) azul++;
+    }
+    return rojo > azul && rojo > 5 ? 'rojo' : azul > rojo && azul > 5 ? 'azul' : 'otro';
+  }, png.toString('base64'));
+}
+
+/** Marca píldoras una a una comprobando resaltado, badge, chips y conteo después de cada una. */
+async function seleccionarUnaAUna(panel: Panel, listado: ListadoProductos, etiquetas: string[], cp: string) {
+  const conteos: (number | null)[] = [];
+  const inicial = await panel.estadoDePildoras(ESTILOS);
+  for (let i = 0; i < etiquetas.length; i++) {
+    await panel.alternarPildora(ESTILOS, exacta(etiquetas[i]));
+    const f = await foto(panel);
+    const elegidas = etiquetas.slice(0, i + 1);
+    expect([...f.seleccionadas].sort(), 'quedan resaltadas las elegidas').toEqual([...elegidas].sort());
+    for (const e of elegidas) {
+      const p = f.pildoras.find((x) => x.etiqueta === e)!;
+      expect(p.borde, `borde de "${e}" resaltado`).not.toBe(inicial.find((x) => x.etiqueta === e)!.borde);
+      expect(p.iconoRecoloreado, `icono de "${e}" recoloreado`).toBe(true);
+      expect(f.chips, `chip de "${e}"`).toContain(e);
+    }
+    expect(f.badge, 'badge del dropdown').toBe(i + 1);
+    expect(f.conteo, 'conteo del botón').not.toBeNull();
+    if (conteos.length) expect(f.conteo!, 'con lógica OR el conteo no baja').toBeGreaterThanOrEqual(conteos[conteos.length - 1]!);
+    conteos.push(f.conteo);
+    await listado.capturarEvidencia(cp, i + 1, `${i + 1} estilos seleccionados`, { elemento: panel.root });
+  }
+  test.info().annotations.push({ type: 'conteos', description: conteos.join(' -> ') });
+  return conteos;
+}
+
+async function casoVarias(page: Page, testData: Datos, cp: string, cuantas: 2 | 3) {
+  const { listado, panel } = await listadoConEstilos(page, testData);
+  const tres = await tresPildoras(panel, testData);
+  await seleccionarUnaAUna(panel, listado, tres.slice(0, cuantas), cp);
+  await listado.capturarEvidencia(cp);
+  const colores: Record<string, string> = {};
+  for (const e of tres.slice(0, cuantas)) colores[e] = await colorDelIcono(page, panel, e);
+  test.info().annotations.push({ type: 'color de los iconos seleccionados', description: JSON.stringify(colores) });
+  expect(Object.values(colores), `icono en rojo en las píldoras seleccionadas (${JSON.stringify(colores)})`).toEqual(tres.slice(0, cuantas).map(() => 'rojo'));
+}
+
+async function casoQuitarUna(page: Page, testData: Datos, cp: string) {
+  const { listado, panel } = await listadoConEstilos(page, testData);
+  const [a, b, c] = await tresPildoras(panel, testData);
+  await seleccionarUnaAUna(panel, listado, [a, b, c], cp);
+  const antes = await foto(panel);
+  await panel.alternarPildora(ESTILOS, exacta(b));
+  const f = await foto(panel);
+  await listado.capturarEvidencia(cp, 4, 'segundo estilo deseleccionado', { elemento: panel.root });
+  expect([...f.seleccionadas].sort(), 'solo B vuelve a su estado normal').toEqual([a, c].sort());
+  expect(f.chips, 'desaparece el chip de B').not.toContain(b);
+  expect(f.chips).toEqual(expect.arrayContaining([a, c]));
+  expect(f.badge).toBe(2);
+  expect(f.conteo, 'conteo del botón').not.toBeNull();
+  test.info().annotations.push({ type: 'conteo al quitar', description: `${antes.conteo} -> ${f.conteo}` });
+  await listado.capturarEvidencia(cp);
 }
 
 test.describe('B2C-96 — Filtro Estilos de alimentacion en el panel de filtros', () => {
@@ -243,6 +368,116 @@ test.describe('B2C-96 — Filtro Estilos de alimentacion en el panel de filtros'
         conteoConFiltro,
       );
 
+      await listado.capturarEvidencia(cp);
+    });
+  });
+
+  test.describe('Desktop 1440x900 (SP1)', () => {
+    test.use(DESKTOP);
+
+    test('TC-B2C96-D-007 · Seleccion de varias pildoras: badge y un chip por opcion (Desktop)', async ({ page, testData }) => {
+      await casoVarias(page, testData, 'TC-B2C96-D-007', 3);
+    });
+
+    test('TC-B2C96-D-008 · Deseleccion de una pildora con varias seleccionadas (Desktop)', async ({ page, testData }) => {
+      await casoQuitarUna(page, testData, 'TC-B2C96-D-008');
+    });
+
+    test('TC-B2C96-D-009 · Logica OR entre dos estilos (Desktop)', async ({ page, testData }) => {
+      test.setTimeout(240000);
+      const cp = 'TC-B2C96-D-009';
+      // Listado resultante de cada estilo por separado, para saber qué productos tiene cada uno.
+      const listar = async (cual: 0 | 1) => {
+        const { listado, panel } = await listadoConEstilos(page, testData);
+        const tres = await tresPildoras(panel, testData);
+        await panel.alternarPildora(ESTILOS, exacta(tres[cual]));
+        await panel.botonMostrar.click();
+        await expect(panel.root).toBeHidden({ timeout: 20000 });
+        await page.waitForTimeout(3000);
+        return new Set(await listado.secuencia());
+      };
+      const deA = await listar(0);
+      const deB = await listar(1);
+      const soloA = [...deA].filter((p) => !deB.has(p));
+      const soloB = [...deB].filter((p) => !deA.has(p));
+      const ambos = [...deA].filter((p) => deB.has(p));
+      test.info().annotations.push({ type: 'productos', description: JSON.stringify({ soloA: soloA.length, soloB: soloB.length, ambos: ambos.length }) });
+      if (!soloA.length || !soloB.length || !ambos.length) {
+        throw new Error('PRECONDICION_NO_DISPONIBLE: la PLP declarada no tiene productos solo con A, solo con B y con ambos');
+      }
+      const { listado, panel } = await listadoConEstilos(page, testData);
+      const [a, b] = await tresPildoras(panel, testData);
+      const [n1, n2] = (await seleccionarUnaAUna(panel, listado, [a, b], cp)) as number[];
+      expect(n2, 'N2 es mayor que N1').toBeGreaterThan(n1);
+      await panel.botonMostrar.click();
+      await expect(panel.root, 'el panel se cierra').toBeHidden({ timeout: 20000 });
+      await page.waitForTimeout(3000);
+      const union = await listado.secuencia();
+      await listado.capturarEvidencia(cp, 3, 'listado con los dos estilos');
+      expect(union, 'incluye los que solo tienen A').toEqual(expect.arrayContaining(soloA));
+      expect(union, 'incluye los que solo tienen B').toEqual(expect.arrayContaining(soloB));
+      expect(union, 'incluye los que tienen ambos').toEqual(expect.arrayContaining(ambos));
+      expect(await listado.conteoDeclarado(), 'el encabezado coincide con el botón').toBe(n2);
+      await listado.capturarEvidencia(cp);
+    });
+  });
+
+  test.describe('Mobile 390x844 (SP1)', () => {
+    test.use(MOBILE);
+
+    test('TC-B2C96-M-001 · Dropdown Estilos de alimentacion colapsado (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C96-M-001';
+      const { listado, panel } = await listadoConEstilos(page, testData, false);
+      await expect(panel.overlay.first(), 'overlay oscuro').toBeVisible();
+      const caja = (await panel.root.first().boundingBox())!;
+      expect(caja.y + caja.height, 'el panel se ancla abajo').toBeGreaterThanOrEqual(844 - 24);
+      const estilos = await seccionDeEstilos(panel);
+      await listado.capturarEvidencia(cp, 1, 'panel de filtros con el dropdown colapsado');
+      expect(estilos.nombre).toMatch(ESTILOS);
+      expect(estilos.expandida, 'viene colapsado').toBe(false);
+      expect(estilos.flecha, 'flecha hacia abajo').toBe('abajo');
+      await expect(panel.seccion(ESTILOS)).toBeVisible();
+      await listado.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C96-M-002 · Pildoras en orden alfabetico con icono y etiqueta (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C96-M-002';
+      const { listado, panel } = await listadoConEstilos(page, testData);
+      const pildoras = await panel.estadoDePildoras(ESTILOS);
+      await listado.capturarEvidencia(cp, 1, 'pildoras desplegadas');
+      expect(pildoras.length).toBeGreaterThanOrEqual(3);
+      expect(pildoras.filter((p) => !p.tieneIcono).map((p) => p.etiqueta), 'píldoras sin icono').toEqual([]);
+      const etiquetas = pildoras.map((p) => p.etiqueta);
+      expect(etiquetas, 'orden alfabético').toEqual([...etiquetas].sort((x, y) => x.localeCompare(y, 'es')));
+      const estilos = await seccionDeEstilos(panel);
+      expect(estilos.expandida).toBe(true);
+      expect(estilos.flecha, 'flecha hacia arriba').toBe('arriba');
+      await listado.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C96-M-003 · Seleccionar varias pildoras: badge y chips (Mobile)', async ({ page, testData }) => {
+      await casoVarias(page, testData, 'TC-B2C96-M-003', 2);
+    });
+
+    test('TC-B2C96-M-004 · Deseleccionar una pildora mantiene las demas (Mobile)', async ({ page, testData }) => {
+      await casoQuitarUna(page, testData, 'TC-B2C96-M-004');
+    });
+
+    test('TC-B2C96-M-005 · Quitar el chip deselecciona su pildora (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C96-M-005';
+      const { listado, panel } = await listadoConEstilos(page, testData);
+      const [a, b] = await tresPildoras(panel, testData);
+      await seleccionarUnaAUna(panel, listado, [a, b], cp);
+      const antes = await foto(panel);
+      await panel.chip(exacta(a)).click();
+      await panel.esperarRecalculo();
+      const f = await foto(panel);
+      await listado.capturarEvidencia(cp, 3, 'chip del primer estilo quitado', { elemento: panel.root });
+      expect(f.chips, 'desaparece el chip de A').not.toContain(a);
+      expect(f.seleccionadas, 'A vuelve a normal y B sigue').toEqual([b]);
+      expect(f.badge).toBe(1);
+      expect(f.conteo).not.toBeNull();
+      test.info().annotations.push({ type: 'conteo al quitar', description: `${antes.conteo} -> ${f.conteo}` });
       await listado.capturarEvidencia(cp);
     });
   });

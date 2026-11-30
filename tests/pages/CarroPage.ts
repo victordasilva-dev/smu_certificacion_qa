@@ -116,7 +116,13 @@ export class CarroPage extends BasePage {
    * Mobile 390x844 no hay "Vaciar carro": se elimina ítem por ítem con su "Eliminar <nombre>".
    */
   async vaciar(): Promise<void> {
-    await this.carroVacio.or(this.botonesEliminar.first()).first().waitFor({ state: 'visible', timeout: 30000 });
+    // Con 2 o más unidades Mobile no muestra "Eliminar" sino "Restar": primero se baja a 1.
+    const restar = this.page.getByRole('button', { name: /^restar .+/i }).locator('visible=true');
+    await this.carroVacio.or(this.botonesEliminar.first()).or(restar.first()).first().waitFor({ state: 'visible', timeout: 30000 });
+    for (let i = 0; i < 30 && !(await this.botonVaciarCarro.isVisible()) && (await restar.count()) > 0; i++) {
+      await restar.first().click();
+      await this.page.waitForTimeout(2500);
+    }
     if (await this.carroVacio.isVisible()) return;
     if (await this.botonVaciarCarro.isVisible().catch(() => false)) {
       await this.botonVaciarCarro.click();
