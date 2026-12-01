@@ -13,6 +13,7 @@ import { DESKTOP_1280, MOBILE } from './support/viewports';
 import { ListadoProductos } from './pages/ListadoProductos';
 import { ShelfProducto } from './pages/ShelfProducto';
 import { CombinaLaPromoModal } from './pages/CombinaLaPromoModal';
+import { exigir } from './support/precondicion';
 
 /**
  * B2C-74 — Modal "Combina la promo" (drawer en Desktop, bottom sheet en Mobile).
@@ -1324,3 +1325,133 @@ async function casoSinStockEnGrid(page: Page, testData: D, cp: string): Promise<
     await pedirStock(cp, sku, 'smu-inventory-cl', 1);
   }
 }
+
+// ====================================================================== Corrida 2026-11-30
+// D-023/M-024: {SKU_PROMO_MUCHAS_VARIANTES} = un Lay's de nxp-3x6000 (6 variantes), cuyo grid
+// desborda el drawer/bottom sheet. D-021/M-022: {SKU_CAR_LIMIT_COMBINABLE} = el mismo SKU con
+// c_cartLimit = 5 cargado en BM para la corrida (combinable y con límite), y {COMPRADOR_USER}.
+
+/** El contenedor con scroll vertical del modal (null si su contenido no desborda). */
+async function scrollDelModal(m: CombinaLaPromoModal): Promise<{ sh: number; ch: number; barra: number } | null> {
+  return m.root.evaluate((root) => {
+    const el = [...root.querySelectorAll('*')].find(
+      (e) => e.scrollHeight > e.clientHeight + 5 && /(auto|scroll)/.test(getComputedStyle(e).overflowY),
+    ) as HTMLElement | undefined;
+    if (!el) return null;
+    el.setAttribute('data-qa-scroll', '1');
+    return { sh: el.scrollHeight, ch: el.clientHeight, barra: el.offsetWidth - el.clientWidth };
+  });
+}
+
+async function casoScrollInterno(page: Page, testData: D, cp: string, desktop: boolean): Promise<void> {
+  test.setTimeout(240000);
+  await invitado(page, testData, false);
+  const shelf = await buscarShelf(page, dato(testData, 'SKU_PROMO_MUCHAS_VARIANTES'));
+  await shelf.combinaLaPromo.first().click();
+  const m = new CombinaLaPromoModal(page);
+  await m.root.waitFor({ timeout: 30000 });
+  await expect(tarjetas(m).nth(1), 'dos o más variantes').toBeVisible({ timeout: 30000 });
+  await page.waitForTimeout(2000);
+  const sc = await scrollDelModal(m);
+  const variantes = await tarjetas(m).count();
+  test.info().annotations.push({ type: 'scroll', description: `${variantes} variantes · ${JSON.stringify(sc)}` });
+  await capturarEvidencia(page, cp, 1, `modal con ${variantes} variantes`);
+  exigir(sc, `la promo de {SKU_PROMO_MUCHAS_VARIANTES} tiene ${variantes} variantes y no desborda el modal`);
+  if (desktop) expect(sc!.barra, 'la scrollbar se ve en el lado derecho del drawer').toBeGreaterThan(0);
+
+  const yTitulo = (await m.titulo.boundingBox())!.y;
+  const yContador = (await m.contador.boundingBox())!.y;
+  const yScrollFondo = await page.evaluate(() => window.scrollY);
+  const cont = m.root.locator('[data-qa-scroll="1"]');
+  await cont.evaluate((e) => e.scrollTo(0, e.scrollHeight));
+  await page.waitForTimeout(1200);
+  const desplazado = await cont.evaluate((e) => e.scrollTop);
+  await capturarEvidencia(page, cp, 3, 'contenido del modal desplazado hasta abajo');
+  expect(desplazado, 'el contenido del modal se desplaza').toBeGreaterThan(0);
+  await expect(m.titulo, 'el header sigue visible').toBeVisible();
+  expect(Math.abs((await m.titulo.boundingBox())!.y - yTitulo), 'el header queda fijo (sticky)').toBeLessThan(3);
+  await expect(m.contador, 'la barra de progreso y el contador siguen visibles').toBeVisible();
+  expect(Math.abs((await m.contador.boundingBox())!.y - yContador), 'la barra de progreso queda fija (sticky)').toBeLessThan(3);
+
+  // Fondo: la rueda fuera del modal no desplaza la página.
+  const caja = await m.caja();
+  const x = desktop ? Math.max(20, caja.x - 100) : 195;
+  const y = desktop ? 450 : Math.max(20, caja.y - 60);
+  await page.mouse.move(x, y);
+  await page.mouse.wheel(0, 800);
+  await page.waitForTimeout(1000);
+  const yDespues = await page.evaluate(() => window.scrollY);
+  test.info().annotations.push({ type: 'fondo', description: `scrollY ${yScrollFondo} -> ${yDespues} · bloqueado: ${await m.fondoBloqueado()}` });
+  expect(yDespues, 'el fondo de la página no se desplaza mientras el modal está abierto').toBe(yScrollFondo);
+  await capturarEvidencia(page, cp);
+}
+
+async function casoCartLimit(page: Page, testData: D, cp: string): Promise<void> {
+  test.setTimeout(420000);
+  const sku = dato(testData, 'SKU_CAR_LIMIT_COMBINABLE');
+  await comprador(page, testData);
+  try {
+    const shelf = await buscarShelf(page, sku);
+    await shelf.combinaLaPromo.first().click();
+    const m = new CombinaLaPromoModal(page);
+    await m.root.waitFor({ timeout: 30000 });
+    await expect(tarjetas(m).nth(1), 'dos o más variantes').toBeVisible({ timeout: 30000 });
+    const skus = await m.skusDeLasVariantes();
+    const i = skus.findIndex((s) => s.includes(sku) || sku.includes(s));
+    exigir(i >= 0, `{SKU_CAR_LIMIT_COMBINABLE} ${sku} no aparece entre las variantes del modal (${skus.join(', ')})`);
+    await capturarEvidencia(page, cp, 1, 'modal abierto con la variante con limite');
+
+    // Pasos 1 y 2 — 1 unidad y luego hasta 5 con el stepper.
+    await agregarDe(m, i).click();
+    await expect.poll(() => cantidadDe(m, i), { timeout: 20000, message: '1 unidad' }).toBe(1);
+    for (let n = 2; n <= 5; n++) {
+      await pulsar(page, masDe(m, i));
+      await expect.poll(() => cantidadDe(m, i), { timeout: 20000, message: `${n} unidades` }).toBe(n);
+    }
+    await capturarEvidencia(page, cp, 2, 'variante en 5 unidades (limite)');
+
+    // Paso 3 — el "+" queda bloqueado.
+    const mas = masDe(m, i);
+    const bloqueado = (await mas.isDisabled()) || (await mas.getAttribute('aria-disabled')) === 'true';
+    test.info().annotations.push({ type: 'stepper', description: `+ deshabilitado: ${bloqueado} · html: ${(await mas.evaluate((e) => e.outerHTML)).slice(0, 160)}` });
+
+    // Paso 4 — tooltip al pasar sobre el "+".
+    await mas.hover({ force: true });
+    await page.waitForTimeout(1200);
+    const tooltip = page.getByText(/m[aá]ximo\s*5\s*unidades\s*por\s*compra/i).locator('visible=true');
+    const conTooltip = await tooltip.count();
+    await capturarEvidencia(page, cp, 4, 'hover sobre el boton + bloqueado');
+
+    // Paso 5 — intentar una unidad más.
+    await mas.click({ force: true }).catch(() => {});
+    await page.waitForTimeout(3000);
+    const final = await cantidadDe(m, i);
+    test.info().annotations.push({ type: 'limite', description: `tooltip: ${conTooltip} · cantidad tras intentar otra: ${final}` });
+    expect(bloqueado, 'el botón "+" se bloquea al alcanzar el límite de 5').toBe(true);
+    expect(conTooltip, 'el tooltip "Máximo 5 unidades por compra" se muestra').toBeGreaterThan(0);
+    expect(final, 'no se puede superar el límite de 5 unidades').toBe(5);
+    await capturarEvidencia(page, cp);
+  } finally {
+    await (await new CarroPage(page).goto()).vaciar().catch(() => {});
+  }
+}
+
+test.describe('B2C-74 — Combina la promo (corrida 2026-11-30, Desktop 1440x900)', () => {
+  test.use(DESKTOP);
+  test('TC-74-D-021 · Cartlimit: stepper bloqueado al alcanzar el límite de compra con tooltip informativo (Desktop)', { tag: '@otp' }, async ({ page, testData }) => {
+    await casoCartLimit(page, testData, 'TC-74-D-021');
+  });
+  test('TC-74-D-023 · Scroll interno del drawer con header+barra sticky, scrollbar visible y fondo bloqueado (Desktop)', async ({ page, testData }) => {
+    await casoScrollInterno(page, testData, 'TC-74-D-023', true);
+  });
+});
+
+test.describe('B2C-74 — Combina la promo (corrida 2026-11-30, Mobile 390x844)', () => {
+  test.use(MOBILE);
+  test('TC-74-M-022 · Cartlimit en bottom sheet: stepper bloqueado al límite con tooltip informativo (Mobile)', { tag: '@otp' }, async ({ page, testData }) => {
+    await casoCartLimit(page, testData, 'TC-74-M-022');
+  });
+  test('TC-74-M-024 · Scroll interno del bottom sheet con header y barra sticky, fondo bloqueado (Mobile)', async ({ page, testData }) => {
+    await casoScrollInterno(page, testData, 'TC-74-M-024', false);
+  });
+});

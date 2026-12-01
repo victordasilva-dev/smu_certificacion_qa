@@ -34,7 +34,13 @@
       "desayuno-y-dulces (1)",
       "hogar (1)"
     ],
-    "n1_sin_n2": ["congelados", "limpieza", "perfumeria", "bebes-y-ninos", "mascotas"],
+    "n1_sin_n2": [
+      "congelados",
+      "limpieza",
+      "perfumeria",
+      "bebes-y-ninos",
+      "mascotas"
+    ],
     "puntos_de_entrada": [
       "menu de categorias del header: header button con texto 'Categorias' -> [role=dialog] a[href='/category/<n1>'] (en el modal el item N1 puede ser button; usar el par de selectores)",
       "URL directa /category/<n1> (SSR)",
@@ -59,7 +65,11 @@
         "selector": "nav[aria-label='Breadcrumb'] > div",
         "type": "css"
       },
-      { "description": "Titulo de la categoria N1", "selector": "main h1", "type": "css" },
+      {
+        "description": "Titulo de la categoria N1",
+        "selector": "main h1",
+        "type": "css"
+      },
       {
         "description": "Contador de productos de la N1 ('69 productos')",
         "selector": "main p con /\\d+ productos/",
@@ -110,7 +120,11 @@
         "selector": "main button.chakra-text",
         "type": "css"
       },
-      { "description": "Skeletons de carga (chakra)", "selector": ".chakra-skeleton", "type": "css" },
+      {
+        "description": "Skeletons de carga (chakra)",
+        "selector": ".chakra-skeleton",
+        "type": "css"
+      },
       {
         "description": "Pantalla de error de carga de productos",
         "selector": "texto 'Tuvimos problemas en cargar tus productos' + 'Error: NAV-005' + botones 'Reintentar' / 'Ir al Inicio'",
@@ -162,7 +176,13 @@
     "EL BREADCRUMB DE LA N1 TIENE SOLO DOS NODOS y el primero es un icono sin texto: su innerText es 'Carnes' a secas. Una asercion que espere la palabra 'Inicio' falla sin que el breadcrumb este mal; hay que mirar el <a aria-label='Ir al inicio'>.",
     "DESPACHO A DOMICILIO EXIGE ESCRIBIR UNA DIRECCION (el invitado no tiene direcciones guardadas), mientras que 'Retiro en tienda' ofrece una lista de tiendas elegible desde la UI. Por eso los TC de contador por direccion/tienda (D-004) y de stock y precios por metodo de entrega (D-014) no se pueden ejecutar sin que la planilla declare la direccion/tienda y el producto sin stock: con una tienda elegida a dedo, un contador que no cambia no distingue defecto de catalogo equivalente.",
     "EL AMBIENTE DEV NO TIENE NINGUNA CATEGORIA COLECCION EN EL MENU: las 14 N1 son taxonomia normal y ninguna es una 'PLP Coleccion' de Page Designer (CA14, D-015).",
-    "LOS TC D-006 Y D-009 DESCRIBEN COMPORTAMIENTO MOBILE (scroll tactil de pildoras, swipe con el dedo, icono '>') pero su CP-ID es -D- y sus precondiciones declaran Desktop 1440x900. En Desktop las pildoras caben de sobra (la fila no desborda) y la cabecera del carrusel muestra 'Mostrar todo' con dos flechas, no un icono '>'. Quedaron Bloqueado por contradiccion de la fila, no por un defecto del producto."
+    "LOS TC D-006 Y D-009 DESCRIBEN COMPORTAMIENTO MOBILE (scroll tactil de pildoras, swipe con el dedo, icono '>') pero su CP-ID es -D- y sus precondiciones declaran Desktop 1440x900. En Desktop las pildoras caben de sobra (la fila no desborda) y la cabecera del carrusel muestra 'Mostrar todo' con dos flechas, no un icono '>'. Quedaron Bloqueado por contradiccion de la fila, no por un defecto del producto.",
+    "2026-11-30 (B2C-36 SP1): la planilla se renumero el 23-11 (D-004 y D-006 insertados): los test() Desktop D-007..D-013 del spec se renombraron a D-006..D-011. Revisar CP-ID vs nombre de fila antes de correr una suite vieja.",
+    "Error de productos en la PLP N1 muestra 'Error: NAV-005'; la planilla pide PLP-006 (bugs B2C-1644 Desktop, B2C-1645 Mobile).",
+    "MOBILE: el menu de categorias entra a una N1 por la cabecera de su seccion (boton con svg y el nombre); ModalCategorias.irACategoriaN1 ya lo cubre. El orden en Mobile vive dentro del panel de filtros ('Ordena tus productos'), no hay boton 'Ordenar'.",
+    "La respuesta de taxonomia a esperar es /categories/<slug>? de la N1: en Mobile el menu del Home pide otras categorias antes. Una visita previa a la PLP deja carruseles/grid en cache: para romper un componente, bloquear la primera consulta en la misma visita (no visitar antes).",
+    "PLP COLECCION: Page Designer 'plp-coleccion-cyber-qa' (categoria 'Cyber QA', /category/Cyber%20QA) esta Offline por defecto; publicada se ve en modo N3 (grilla, filtros, orden, sin pildoras). 'poc-plp-n1' (Limpieza) es un N1 armado con pildoras y carruseles de otras categorias: NO sirve como coleccion N3.",
+    "La sesion de BM vence por inactividad (~20-30 min): si aparece 'Your session has timed out', cerrar y volver a entrar (pide Authenticator)."
   ],
   "page_objects": {
     "exists": true,

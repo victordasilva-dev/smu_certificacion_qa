@@ -11,6 +11,7 @@ import { CombinaLaPromoModal } from './pages/CombinaLaPromoModal';
 import { conEstado } from './support/estadoCompartido';
 import { loginConOtp } from './support/loginOtp';
 import { exigir, exigirVisible } from './support/precondicion';
+import { BloqueDePreciosShelf } from './pages/BloqueDePreciosShelf';
 
 /**
  * B2C-64 — Shelf simplificada (modal de buscador y modales de promoción).
@@ -73,6 +74,14 @@ async function abrirResultados(page: Page, ff: FormFactor): Promise<{ home: Home
 const sesionComprador = conEstado('comprador', async (page, data) => {
   const correo = token(data, 'COMPRADOR_USER');
   if (!correo) throw new Error('Falta {COMPRADOR_USER} en el Excel de data: los TC lo declaran');
+  await page.goto('/');
+  await loginConOtp(page, correo);
+});
+
+/** Sesión de {COMPRADOR_MEMBRESIA_USER} (D/M-022 y 025): otra clave, otro OTP. */
+const sesionMembresia = conEstado('membresia', async (page, data) => {
+  const correo = token(data, 'COMPRADOR_MEMBRESIA_USER');
+  if (!correo) throw new Error('Falta {COMPRADOR_MEMBRESIA_USER} en el Excel de data: los TC lo declaran');
   await page.goto('/');
   await loginConOtp(page, correo);
 });
@@ -362,6 +371,88 @@ test.describe('B2C-64 — Shelf simplificada', () => {
         expect(ahora, 'el precio con descuento es menor que el precio normal').toBeLessThan(antes);
         await home.capturarEvidencia(cp);
       });
+
+      // --- Corrida 2026-11-30: mecánicas y precios especiales (D/M-018 a 024) ---------------------
+
+      test(`TC-64-${L}-018 · Promo NxM en la sección de precios de la shelf simplificada (${sufijo})`, async ({ page, testData }) => {
+        const cp = `TC-64-${L}-018`;
+        test.setTimeout(180000);
+        const { home, item } = await shelfDe(page, ff, req(testData, 'SKU_PROM_NxM'));
+        await home.capturarEvidencia(cp, 3, 'seccion de precios con la mecanica NxM', { elemento: item.root });
+        const t = (await item.root.innerText()).replace(/\s+/g, ' ');
+        test.info().annotations.push({ type: 'shelf', description: t });
+        expect(t, 'la etiqueta NxM ("N por M")').toMatch(/\b\d+\s*por\s*\d+\b/i);
+        expect(t, 'el precio unitario regular ("$X c/u")').toMatch(/\$[\d.]+\s*c\/u/i);
+        await home.capturarEvidencia(cp);
+      });
+
+      test(`TC-64-${L}-019 · Promo NxPrecio en la sección de precios de la shelf simplificada (${sufijo})`, async ({ page, testData }) => {
+        const cp = `TC-64-${L}-019`;
+        test.setTimeout(180000);
+        const { home, item } = await shelfDe(page, ff, req(testData, 'SKU_PROM_NxPRECIO'));
+        await home.capturarEvidencia(cp, 3, 'seccion de precios con la mecanica NxPrecio', { elemento: item.root });
+        const t = (await item.root.innerText()).replace(/\s+/g, ' ');
+        test.info().annotations.push({ type: 'shelf', description: t });
+        expect(t, 'la etiqueta NxPrecio ("Lleva N por $X")').toMatch(/lleva\s*\d+\s*por\s*\$[\d.]+/i);
+        expect(t, 'el precio unitario regular ("$X c/u")').toMatch(/\$[\d.]+\s*c\/u/i);
+        await home.capturarEvidencia(cp);
+      });
+
+      test(`TC-64-${L}-020 · Promo de precio fijo como % off con "Antes" en la shelf simplificada (${sufijo})`, async ({ page, testData }) => {
+        const cp = `TC-64-${L}-020`;
+        test.setTimeout(180000);
+        const { home, item } = await shelfDe(page, ff, req(testData, 'SKU_PROM_PRECIO_FIJO'));
+        await home.capturarEvidencia(cp, 3, 'seccion de precios con la promo de precio fijo', { elemento: item.root });
+        const t = (await item.root.innerText()).replace(/\s+/g, ' ');
+        test.info().annotations.push({ type: 'shelf', description: t });
+        const pct = Number((t.match(/(\d+)\s*%/) ?? [])[1]);
+        // Los PPUM van entre paréntesis ("($6.000 x kg)"): no son precios del producto.
+        const montos = [...t.replace(/\([^)]*\)/g, ' ').matchAll(/\$([\d.]+)/g)].map((m) => Number(m[1].replace(/\./g, '')));
+        const ahora = Math.min(...montos);
+        const antes = Math.max(...montos);
+        expect(pct, 'el % de descuento').toBeGreaterThan(0);
+        expect(pct, `el % se calcula desde el precio fijo: (${antes} - ${ahora}) / ${antes}`).toBe(Math.round(((antes - ahora) / antes) * 100));
+        expect(t, `el precio regular se muestra como "Antes" (${clp(antes)}), igual que una promo % off`).toMatch(new RegExp(`antes:?\\s*\\${clp(antes).replace('.', '\\.')}`, 'i'));
+        await home.capturarEvidencia(cp);
+      });
+
+      test(`TC-64-${L}-021 · Promo X% en X unidad en la sección de precios de la shelf simplificada (${sufijo})`, async ({ page, testData }) => {
+        const cp = `TC-64-${L}-021`;
+        test.setTimeout(180000);
+        const { home, item } = await shelfDe(page, ff, req(testData, 'SKU_PROM_XPCT_XUNIDAD'));
+        await home.capturarEvidencia(cp, 3, 'seccion de precios con la mecanica X% en X unidad', { elemento: item.root });
+        const t = (await item.root.innerText()).replace(/\s+/g, ' ');
+        test.info().annotations.push({ type: 'shelf', description: t });
+        expect(t, 'la etiqueta con la mecánica y la condición ("N% ... en Nda unidad")').toMatch(/\d+\s*%\s*(dcto\.?\s*)?en\s*(la\s*)?\d+\s*(ra|da|ta|ma|va|na|a)?\s*unidad/i);
+        expect(t, 'el precio unitario regular ("$X c/u")').toMatch(/\$[\d.]+\s*c\/u/i);
+        expect(t, 'el PPUM ("($X x unidad)")').toMatch(/\(\$[\d.]+\s*x\s*(kg|l|un|mts|g|ml)\)/i);
+        await home.capturarEvidencia(cp);
+      });
+
+      for (const [n, tokenSku, atributo, etiqueta] of [
+        ['023', 'SKU_PRECIO_UNIPAY', 'c_unipayPrice', 'Unipay'],
+        ['024', 'SKU_PRECIO_BE', 'c_bancoEstadoPrice', 'Banco Estado'],
+      ] as const) {
+        test(`TC-64-${L}-${n} · Precio ${etiqueta} como precio fijo en CLP con su label en la shelf simplificada (${sufijo})`, async ({ page, testData }) => {
+          const cp = `TC-64-${L}-${n}`;
+          test.setTimeout(180000);
+          const sku = req(testData, tokenSku);
+          const p = await atributosDelProducto(page, sku);
+          const especial = Number(p[atributo] ?? 0);
+          test.info().annotations.push({ type: 'producto', description: `${sku}: price ${p.price}, ${atributo} ${p[atributo] ?? '(sin valor)'}, promos ${JSON.stringify((p.productPromotions as { calloutMsg?: string }[] | undefined)?.map((x) => x.calloutMsg) ?? [])}` });
+          const { home, item } = await shelfDe(page, ff, sku);
+          await home.capturarEvidencia(cp, 3, `seccion de precios del producto ${etiqueta}`, { elemento: item.root });
+          exigir(especial > 0, `{${tokenSku}} ${sku} no tiene precio ${etiqueta} vigente en el ambiente (${atributo} sin valor en la API de productos)`);
+          const lineas = (await item.root.innerText()).split('\n').map((x) => x.trim()).filter(Boolean);
+          test.info().annotations.push({ type: 'shelf', description: lineas.join(' | ') });
+          const re = new RegExp(`^${etiqueta.replace(' ', '\\s*')}\\s*\\$[\\d.]+$`, 'i');
+          const fila = lineas.find((l) => re.test(l));
+          expect(fila, `el precio ${etiqueta} se muestra como "${etiqueta} $X" (label + importe en CLP)`).toBeTruthy();
+          expect(fila, `con el importe ${clp(especial)}`).toContain(clp(especial));
+          expect(fila!, 'como precio fijo, no como pill con %').not.toMatch(/%/);
+          await home.capturarEvidencia(cp);
+        });
+      }
     });
 
     test.describe(`${sufijo} — logueado (re-ejecución)`, { tag: '@otp' }, () => {
@@ -421,6 +512,51 @@ test.describe('B2C-64 — Shelf simplificada', () => {
         expect(t, 'precio de lista ("$X c/u")').toMatch(/\$[\d.]+\s*c\/u/i);
         expect(t, 'mecánica promocional destacada ("Lleva N por $X")').toMatch(/lleva\s*\d+\s*por\s*\$[\d.]+/i);
         expect(t, 'PPUM ("($X x unidad)")').toMatch(/\(\$[\d.]+\s*x\s*(kg|l|un|mts|g|ml)\)/i);
+        await home.capturarEvidencia(cp);
+      });
+    });
+
+    // --- Corrida 2026-11-30: cliente con membresía (D/M-022 y 025) ------------------------------
+    test.describe(`${sufijo} — cliente con membresía`, { tag: '@otp' }, () => {
+      test.use({ ...vp, storageState: sesionMembresia });
+
+      test(`TC-64-${L}-022 · Precio de membresía como precio fijo en CLP con su label en la shelf simplificada (${sufijo})`, async ({ page, testData }) => {
+        const cp = `TC-64-${L}-022`;
+        test.setTimeout(300000); // incluye el login con OTP de la cuenta con membresía
+        const sku = req(testData, 'SKU_PRECIO_MIEMBRO');
+        const p = await atributosDelProducto(page, sku);
+        await exigirSesion(page);
+        const { home, item } = await shelfDe(page, ff, sku);
+        await home.capturarEvidencia(cp, 3, 'seccion de precios con el precio de membresia', { elemento: item.root });
+        const lineas = (await item.root.innerText()).split('\n').map((x) => x.trim()).filter(Boolean);
+        test.info().annotations.push({ type: 'shelf', description: `${lineas.join(' | ')} · c_diamantePrice ${p.c_diamantePrice ?? '(sin valor)'}` });
+        const rombo = new BloqueDePreciosShelf(page, item.root).rombo;
+        exigir(Number(p.c_diamantePrice ?? 0) > 0 || (await rombo.count()) > 0, `{SKU_PRECIO_MIEMBRO} ${sku} no tiene precio de membresía vigente`);
+        await expect(rombo.first(), 'el label de membresía (rombo) acompaña al precio').toBeVisible();
+        // El rombo y el importe son hojas separadas: el precio de membresía es la línea que sigue al rombo.
+        const iRombo = lineas.findIndex((l) => /💎/.test(l));
+        const filaMiembro = /\$[\d.]+/.test(lineas[iRombo] ?? '') ? lineas[iRombo] : lineas[iRombo + 1];
+        expect(filaMiembro, 'el precio de membresía se muestra como importe en CLP junto al rombo').toMatch(/^(💎\s*)?\$[\d.]+$/);
+        if (Number(p.c_diamantePrice ?? 0) > 0) expect(filaMiembro, `con el importe de membresía ${clp(Number(p.c_diamantePrice))}`).toContain(clp(Number(p.c_diamantePrice)));
+        expect(lineas.join(' '), 'la promo de membresía no se muestra como pill con %').not.toMatch(/(^|\s)\d{1,2}\s*%(\s|$)/);
+        await home.capturarEvidencia(cp);
+      });
+
+      test(`TC-64-${L}-025 · Convivencia de hasta 3 precios: membresía, oferta y lista en la shelf simplificada (${sufijo})`, async ({ page, testData }) => {
+        const cp = `TC-64-${L}-025`;
+        test.setTimeout(300000); // incluye el login con OTP de la cuenta con membresía
+        const sku = req(testData, 'SKU_TRES_PRECIOS');
+        const p = await atributosDelProducto(page, sku);
+        const promos = ((p.productPromotions as { calloutMsg?: string }[] | undefined) ?? []).map((x) => x.calloutMsg);
+        test.info().annotations.push({ type: 'producto', description: `${sku}: price ${p.price}, c_diamantePrice ${p.c_diamantePrice ?? '(sin valor)'}, promos ${JSON.stringify(promos)}` });
+        await exigirSesion(page);
+        const { home, item } = await shelfDe(page, ff, sku);
+        await home.capturarEvidencia(cp, 3, 'seccion de precios del producto', { elemento: item.root });
+        const bloque = new BloqueDePreciosShelf(page, item.root);
+        const precios = await bloque.leerPrecios();
+        test.info().annotations.push({ type: 'precios', description: JSON.stringify(precios) });
+        exigir(promos.length > 0 && Number(p.c_diamantePrice ?? 0) > 0, `{SKU_TRES_PRECIOS} ${sku} no tiene a la vez promo de catálogo y precio de membresía vigentes (promos: ${promos.length}, c_diamantePrice: ${p.c_diamantePrice ?? 'sin valor'})`);
+        expect(precios.length, 'como máximo 3 precios').toBeLessThanOrEqual(3);
         await home.capturarEvidencia(cp);
       });
     });
@@ -493,7 +629,7 @@ test.describe('B2C-64 — Shelf simplificada', () => {
 function completa(page: Page, item: ShelfSimplificadaItem): ShelfSimplificadaItem {
   return new ShelfSimplificadaItem(
     page,
-    item.root.locator('xpath=ancestor-or-self::div[.//button[@aria-label="Guardar en favoritos"] and contains(., "$")][1]'),
+    item.root.locator('xpath=ancestor-or-self::div[.//button[@aria-label="Guardar en favoritos" or @aria-label="Quitar de favoritos"] and contains(., "$")][1]'),
   );
 }
 
@@ -517,6 +653,28 @@ async function yNombreDe(root: import('@playwright/test').Locator): Promise<numb
     return hoja.getBoundingClientRect().top;
   });
 }
+
+/**
+ * Atributos de precio de un SKU, leídos de la misma API de productos que usa el sitio y con su
+ * token (corrida 2026-11-30). Sirven de precondición: si el ambiente no tiene cargado el precio
+ * especial que el caso pide, el caso es `Bloqueado Data`, no un rechazo de la shelf.
+ */
+async function atributosDelProducto(page: Page, sku: string): Promise<Record<string, unknown>> {
+  let auth: string | undefined;
+  const oir = (r: import('@playwright/test').Request) => {
+    const a = r.headers()['authorization'];
+    if (a && r.url().includes('/mobify/proxy/api/')) auth = a;
+  };
+  page.on('request', oir);
+  await page.goto('/');
+  await expect.poll(() => !!auth, { timeout: 30000, message: 'token de la API del sitio' }).toBe(true);
+  page.off('request', oir);
+  const url = `/mobify/proxy/api/product/shopper-products/v1/organizations/f_ecom_bmkg_dev/products/${encodeURIComponent(sku)}?siteId=Unimarc&locale=es-CL&currency=CLP`;
+  const res = await page.request.get(url, { headers: { authorization: auth! } });
+  return res.ok() ? ((await res.json()) as Record<string, unknown>) : {};
+}
+
+const clp = (n: number) => `$${n.toLocaleString('es-CL')}`;
 
 async function exigirSesion(page: Page): Promise<void> {
   await page.goto('/');

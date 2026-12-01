@@ -48,7 +48,7 @@ export class CarruselProductos {
   ) {}
 
   get root(): Locator {
-    return this.page.locator(`div.component#${this.componenteId}`);
+    return this.page.locator(`div.component[id="${this.componenteId}"]`);
   }
 
   get titulo(): Locator {

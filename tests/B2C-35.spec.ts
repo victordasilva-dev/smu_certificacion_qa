@@ -7,6 +7,7 @@ import { MetodoEntregaModal } from './pages/MetodoEntregaModal';
 import { HeaderFull } from './pages/HeaderFull';
 import { AgotarseModal } from './pages/AgotarseModal';
 import { LoginModal } from './pages/LoginModal';
+import { exigir } from './support/precondicion';
 
 /**
  * B2C-35 — Listado de productos por categoría (PLP N2/N3).
@@ -512,7 +513,17 @@ test.describe('B2C-35 — Listado de productos por categoria', () => {
       test.info().annotations.push({ type: 'carrusel', description: `${carrusel}: ${destinosCarrusel.join(', ')}` });
       await page.locator(`[id="${carrusel}"]`).scrollIntoViewIfNeeded();
       await home.capturarEvidencia(cp, 2, `carrusel ${carrusel} del Home`, { elemento: page.locator(`[id="${carrusel}"]`) });
-      await home.capturarEvidencia(cp);
+      // La cuarta entrada solo se prueba si el carrusel enlaza a una N2/N3 (corrida 2026-11-30: antes
+      // el `test()` pasaba con la constancia, sin haber probado esta entrada).
+      exigir(destinosCarrusel.some((c) => c.includes('_')), `{HOME_CARRUSEL_N2} no enlaza a ninguna categoría N2/N3 (enlaza a ${destinosCarrusel.join(', ') || 'nada'})`);
+      const destinoCarrusel = destinosCarrusel.find((c) => c.includes('_'))!;
+      await clicEnSlide(page, carrusel, destinoCarrusel);
+      await page.waitForURL(`**${destinoCarrusel}`, { timeout: 30000 });
+      const desdeCarrusel = new PLPCategoriaPage(page);
+      await desdeCarrusel.waitUntilReady();
+      await expect(desdeCarrusel.tarjetas.first(), 'carrusel → PLP con listado').toBeVisible();
+      await desdeCarrusel.capturarEvidencia(cp, 2, `PLP desde el carrusel del Home (${slugDe(page.url())})`);
+      await desdeCarrusel.capturarEvidencia(cp);
     });
 
     test('TC-B2C35-D-004 · El titulo y contador de productos se actualizan al cambiar la direccion (Desktop)', async ({
@@ -547,6 +558,8 @@ test.describe('B2C-35 — Listado de productos por categoria', () => {
         type: 'contador',
         description: `${tienda1}: ${antes} · tras el cambio: ${despues} (sin recarga: ${sinRecarga}) · ${tienda2} desde cero: ${referencia}`,
       });
+      // Si las dos tiendas dan la misma cantidad, "se actualiza" no se distingue de "no cambia".
+      exigir(referencia !== antes, `{PLP_URL} tiene la misma cantidad de productos con ${tienda1} y con ${tienda2} (${antes}): la actualización del contador no es observable`);
       await expect(plp.titulo, 'el título sigue siendo el de la categoría').toHaveText(titulo);
       expect(despues, 'el contador tras el cambio es el de la segunda tienda').toBe(referencia);
       await plp.capturarEvidencia(cp);
@@ -636,6 +649,258 @@ test.describe('B2C-35 — Listado de productos por categoria', () => {
       expect(declarados ?? 0, 'la categoría tiene más de 50 productos').toBeGreaterThan(50);
       expect(tarjetas.length, 'la grilla inicial muestra 50 productos').toBe(50);
       expect(incompletas, 'cada producto con imagen, nombre, precio y Agregar').toEqual([]);
+      await plp.capturarEvidencia(cp);
+    });
+
+    // --- Corrida 2026-11-30 ----------------------------------------------------------------------
+    //
+    // Data reasignada con ok del analista: {PLP_URL_SEO} = carnes_vacuno (hija de Carnes, con SEO),
+    // {PLP_URL_SIN_SEO} = mermelada-y-manjar (su top no tiene SEO), {PLP_URL_MONETIZACION} =
+    // carnes_cerdo (la única categoría con `sponsored-blocks`). D-018 a D-021 comprueban primero
+    // en la respuesta de `sponsored-blocks` que el tipo de componente que piden esté configurado.
+
+    test('TC-B2C35-D-009 · Web Desktop muestra paginacion y Mobile/App cargan mas via scroll infinito (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C35-D-009';
+      test.setTimeout(240000);
+      const nombre = tokenExigido(testData, 'CATEGORY_N2_MAS_50_PRODS');
+
+      // Paso 1 — Desktop: la N2 declarada desde el menú, hasta el final del listado.
+      const home = await new HomePage(page).goto();
+      const menu = await home.header.abrirCategoriasDesktop();
+      await menu.abrirN2Desktop(new RegExp(`^\\s*${nombre}\\s*$`, 'i'));
+      const plp = new PLPCategoriaPage(page);
+      await plp.waitUntilReady();
+      await expect(plp.titulo).toHaveText(new RegExp(`^${nombre}$`, 'i'));
+      const declarados = await contadorEstable(page, plp);
+      exigir(declarados > 50, `{CATEGORY_N2_MAS_50_PRODS} (${nombre}) tiene ${declarados} productos: el caso pide más de 50`);
+      await plp.paginacion.scrollIntoViewIfNeeded().catch(() => {});
+      await plp.capturarEvidencia(cp, 1, `${nombre}: final del listado en Desktop`);
+      await expect(plp.paginacion, 'Desktop muestra paginación').toBeVisible({ timeout: 15000 });
+      await expect(plp.paginaN(2), 'con más de una página').toBeVisible();
+      await plp.capturarEvidencia(cp, 1, 'paginacion en Desktop', { elemento: plp.paginacion });
+
+      // Paso 2 — la misma PLP en 390 px: sin paginación, carga más con scroll.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.reload();
+      await plp.waitUntilReady();
+      await expect(plp.enlacesDeProducto.first()).toBeVisible({ timeout: 30000 });
+      const antes = (await plp.productosEnLaGrilla()).tarjetas;
+      const scroll = await plp.cargarPorScroll(4);
+      test.info().annotations.push({
+        type: 'scroll',
+        description: `${declarados} productos · Mobile inicial ${antes} · crecimientos ${scroll.crecimientos.map((c) => `${c.tarjetas}/${c.distintos}`).join(' → ')} · recargó: ${scroll.recargo} · paginación: ${scroll.paginacion}`,
+      });
+      test.info().annotations.push({ type: 'app', description: 'La parte App del caso no se cubre en el storefront web: la certifica la suite B2C-35 APP.' });
+      await plp.capturarEvidencia(cp, 2, 'Mobile tras el scroll infinito');
+      expect(scroll.paginacion, 'en Mobile no hay paginación').toBe(false);
+      expect(scroll.recargo, 'sin recargar la página').toBe(false);
+      expect(Math.max(...scroll.crecimientos.map((c) => c.tarjetas)), 'el scroll agrega productos').toBeGreaterThan(antes);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-D-010 · La disponibilidad varia segun el metodo de entrega; los no disponibles muestran Ver similares (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C35-D-010';
+      test.setTimeout(420000);
+      const urlPlp = tokenExigido(testData, 'PLP_URL_SIN_STOCK');
+      const sku = tokenExigido(testData, 'SKU_SIN_STOCK');
+      const tienda = tokenExigido(testData, 'TIENDA_RETIRO_001');
+
+      // Paso 1a — sin método de entrega: la disponibilidad general del catálogo.
+      const sinMetodo = await new PLPCategoriaPage(page, rutaDe(urlPlp)).goto();
+      const general = await sinMetodo.disponibilidadPorSku();
+      await sinMetodo.capturarEvidencia(cp, 1, 'PLP sin metodo de entrega');
+      expect(Object.values(general).filter(Boolean).length, 'sin método se pueden agregar productos').toBeGreaterThan(0);
+
+      // Paso 1b — con despacho: la disponibilidad de la tienda asignada a la dirección.
+      await fijarDespacho(page, tokenExigido(testData, 'DIRECCION_DESPACHO'));
+      const despacho = new PLPCategoriaPage(page, rutaDe(urlPlp));
+      const asignada = despacho.observarTiendaAsignada();
+      await despacho.goto();
+      await despacho.header.esperarDireccionEnStoreLocator(45000);
+      await expect.poll(() => !!asignada.inventoryId && !!asignada.authorization, { timeout: 30000, message: 'tienda del despacho' }).toBe(true);
+      const enDespacho = await despacho.disponibilidadPorSku();
+      const invDespacho = asignada.inventoryId!;
+      const stockDespacho = await despacho.disponibilidadEnInventario(Object.keys(enDespacho), invDespacho, asignada);
+      await despacho.capturarEvidencia(cp, 1, `PLP con despacho (${invDespacho})`);
+
+      // Paso 2 — el producto no disponible con el despacho.
+      const tarjeta = despacho.tarjetasDeLaGrilla.filter({ has: page.locator(`a[href*="${sku}"]`) }).first();
+      exigir(await tarjeta.count(), `{SKU_SIN_STOCK} ${sku} no aparece en {PLP_URL_SIN_STOCK}`);
+      await tarjeta.scrollIntoViewIfNeeded();
+      await despacho.capturarEvidencia(cp, 2, `tarjeta de ${sku} con despacho`, { elemento: tarjeta });
+      exigir(stockDespacho[sku] === false, `{SKU_SIN_STOCK} ${sku} tiene stock en la tienda del despacho (${invDespacho})`);
+      await expect(tarjeta, '"Pronto disponible"').toContainText(/pronto disponible/i);
+      await expect(tarjeta.getByText(/ver similares/i).first(), '"Ver similares"').toBeVisible();
+
+      // Paso 1c — con retiro en la tienda declarada.
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await fijarRetiro(page, await abrirMetodoDeEntrega(page), tienda);
+      await expect.poll(() => asignada.inventoryId, { timeout: 45000, message: `la PLP pasa al inventario de ${tienda}` }).not.toBe(invDespacho);
+      await page.waitForTimeout(3000);
+      const enRetiro = await despacho.disponibilidadPorSku();
+      const stockRetiro = await despacho.disponibilidadEnInventario(Object.keys(enRetiro), asignada.inventoryId!, asignada);
+      await despacho.capturarEvidencia(cp, 1, `PLP con retiro en ${tienda} (${asignada.inventoryId})`);
+
+      const difDespacho = Object.keys(enDespacho).filter((s) => enDespacho[s] !== stockDespacho[s]);
+      const difRetiro = Object.keys(enRetiro).filter((s) => enRetiro[s] !== stockRetiro[s]);
+      const cambian = Object.keys(enRetiro).filter((s) => s in enDespacho && enRetiro[s] !== enDespacho[s]);
+      test.info().annotations.push({
+        type: 'disponibilidad',
+        description: `sin método: ${Object.values(general).filter((x) => !x).length} sin stock de ${Object.keys(general).length} · despacho ${invDespacho}: ${Object.values(enDespacho).filter((x) => !x).length} · retiro ${asignada.inventoryId}: ${Object.values(enRetiro).filter((x) => !x).length} · cambian entre métodos: ${cambian.length}`,
+      });
+      expect(difDespacho, 'con despacho la PLP refleja el stock de su tienda').toEqual([]);
+      expect(difRetiro, `con retiro la PLP refleja el stock de ${tienda}`).toEqual([]);
+      await despacho.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-D-013 · El SEO al final de la PLP se hereda de la categoria top y es tolerante a errores sin afectar el resto (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C35-D-013';
+      test.setTimeout(240000);
+      const conSeo = tokenExigido(testData, 'PLP_URL_SEO');
+      const sinSeo = tokenExigido(testData, 'PLP_URL_SIN_SEO');
+
+      // Paso 1 — PLP hija con SEO heredado.
+      const plp = await new PLPCategoriaPage(page, rutaDe(conSeo)).goto();
+      await plp.recorrerHastaElFinal();
+      await expect(plp.bloqueSeo, `${slugDe(conSeo)} muestra el bloque SEO heredado`).toBeVisible({ timeout: 20000 });
+      await plp.bloqueSeo.scrollIntoViewIfNeeded();
+      await plp.capturarEvidencia(cp, 1, `bloque SEO en ${slugDe(conSeo)}`, { elemento: plp.bloqueSeo });
+      const enlacesSeo = await page.locator('.plp-seo-links a').evaluateAll((as) => as.map((a) => `${(a.textContent ?? '').trim()} → ${a.getAttribute('href')}`));
+      test.info().annotations.push({ type: 'SEO', description: enlacesSeo.join(' · ') || '(sin enlaces)' });
+
+      // Paso 2 — PLP hija de una top sin SEO.
+      const sin = await new PLPCategoriaPage(page, rutaDe(sinSeo)).goto();
+      await sin.recorrerHastaElFinal();
+      await sin.capturarEvidencia(cp, 2, `final de ${slugDe(sinSeo)} (top sin SEO)`);
+      await expect(sin.bloqueSeo, 'sin SEO en la top no se muestra el bloque').toHaveCount(0);
+
+      // Paso 3 — error en el componente SEO.
+      const conError = new PLPCategoriaPage(page, rutaDe(conSeo));
+      await conError.bloquearSeo();
+      await conError.goto();
+      await conError.recorrerHastaElFinal();
+      await conError.capturarEvidencia(cp, 3, `${slugDe(conSeo)} con la consulta SEO bloqueada`);
+      await expect(conError.bloqueSeo, 'con error el bloque SEO no aparece').toHaveCount(0);
+      await expect(conError.tarjetas.first(), 'el listado se muestra').toBeVisible();
+      await expect(conError.botonFiltros, 'los filtros se muestran').toBeVisible();
+      await conError.liberarProductos();
+
+      // Paso 1 (cierre) — los dos links del bloque que el caso pide recorrer.
+      exigir(
+        enlacesSeo.some((e) => /bases legales/i.test(e)) && enlacesSeo.some((e) => /pol[ií]ticas? de privacidad/i.test(e)),
+        `el SEO de ${slugDe(conSeo)} no trae los links de Bases legales y Políticas de privacidad (trae: ${enlacesSeo.map((e) => e.split(' → ')[0]).join(', ')})`,
+      );
+      for (const [nombre, destino] of [[/bases legales/i, /bases/i], [/pol[ií]ticas? de privacidad/i, /privacidad/i]] as const) {
+        const seo = await new PLPCategoriaPage(page, rutaDe(conSeo)).goto();
+        await seo.recorrerHastaElFinal();
+        await page.locator('.plp-seo-links a').filter({ hasText: nombre }).first().click();
+        await expect(page, `el link ${nombre.source} abre su página`).toHaveURL(destino, { timeout: 30000 });
+        await seo.capturarEvidencia(cp, 1, `destino del link ${nombre.source.replace(/[\\[\]?]/g, '')}`);
+      }
+      await conError.capturarEvidencia(cp);
+    });
+
+    /** Los bloques de `sponsored-blocks` de {PLP_URL_MONETIZACION}, con la PLP recorrida entera. */
+    async function monetizacionDesktop(page: Page, testData: Parameters<typeof token>[0], cp: string) {
+      const url = tokenExigido(testData, 'PLP_URL_MONETIZACION');
+      const plp = new PLPCategoriaPage(page, rutaDe(url));
+      const mon = plp.observarMonetizacion();
+      await plp.goto();
+      await expect.poll(() => mon.bloques !== undefined, { timeout: 30000, message: 'respuesta de sponsored-blocks' }).toBe(true);
+      await plp.recorrerHastaElFinal();
+      const bloques = mon.bloques ?? [];
+      test.info().annotations.push({
+        type: 'sponsored-blocks',
+        description: `${mon.placement}: ${bloques.map((b) => `${b.type}@${b.position} (${(b.products ?? []).length} productos)`).join(', ') || '(ninguno)'}`,
+      });
+      await plp.capturarEvidencia(cp, 1, `PLP ${slugDe(url)} recorrida`, { fullPage: true });
+      return { plp, bloques };
+    }
+
+    test('TC-B2C35-D-018 · Sponsor Products (Tipo 1): los productos patrocinados se muestran integrados en la grilla (Desktop)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-D-018';
+      test.setTimeout(180000);
+      // El Tipo 1 no es un bloque de `sponsored-blocks` (el storefront solo pinta `banner` y
+      // `carousel-products`): es el producto con `c_isSponsor`, que la grilla marca "Patrocinado".
+      const { plp } = await monetizacionDesktop(page, testData, cp);
+      const tarjetas = plp.tarjetasDeLaGrilla;
+      // `hasText` compara el texto de la tarjeta entero (en una línea): "Patrocinado" se busca como elemento propio.
+      const patrocinadas = tarjetas.filter({ has: page.getByText(/^\s*patrocinado\s*$/i) });
+      exigir(await patrocinadas.count(), '{PLP_URL_MONETIZACION} no tiene productos patrocinados (Sponsor Products, c_isSponsor) en su grilla');
+      await patrocinadas.first().scrollIntoViewIfNeeded();
+      await plp.capturarEvidencia(cp, 3, 'producto patrocinado en la grilla', { elemento: patrocinadas.first() });
+      const todas = await plp.contenidoDeLasTarjetas();
+      const nombres = await patrocinadas.evaluateAll((ts) => ts.map((t) => (t as HTMLElement).innerText.replace(/\s+/g, ' ').slice(0, 90)));
+      test.info().annotations.push({ type: 'patrocinados', description: `${nombres.length} de ${todas.length} tarjetas: ${nombres.join(' || ')}` });
+      const formato = await patrocinadas.evaluateAll((ts) => ts.map((t) => ({
+        imagen: !!t.querySelector('img'),
+        precio: /\$\s?[\d.]+/.test((t as HTMLElement).innerText),
+        agregar: [...t.querySelectorAll('button')].some((b) => /^agregar$/i.test((b.textContent ?? '').trim())),
+      })));
+      expect(formato.every((f) => f.imagen && f.precio && f.agregar), 'el patrocinado tiene el mismo formato de shelf (imagen, precio, Agregar)').toBe(true);
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-D-019 · Sponsor Banner (Tipo 2): el banner interrumpe la grilla en la posicion configurada (Desktop)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-D-019';
+      test.setTimeout(180000);
+      const { plp, bloques } = await monetizacionDesktop(page, testData, cp);
+      const banners = bloques.filter((b) => b.type === 'banner');
+      const enGrilla = banners.find((b) => b.position !== 'bottom' && b.position !== 'top');
+      exigir(enGrilla, `{PLP_URL_MONETIZACION} no tiene un Sponsor Banner en una posición de la grilla: los banners están en ${banners.map((b) => b.position).join(', ') || '(ninguno)'}`);
+      const [pintado] = await plp.bloquesPatrocinadosEnPantalla([enGrilla.banner?.title ?? '']);
+      test.info().annotations.push({ type: 'banner', description: JSON.stringify(pintado) });
+      expect(pintado.ubicaciones, 'el banner interrumpe la grilla (hay productos después)').toContain('medio');
+      await plp.bloquePatrocinado(enGrilla.banner!.title!).scrollIntoViewIfNeeded();
+      await plp.capturarEvidencia(cp, 2, 'Sponsor Banner en la grilla');
+      await plp.bloquePatrocinado(enGrilla.banner!.title!).click();
+      await expect.poll(() => new URL(page.url()).pathname, { timeout: 30000 }).toBe(new URL(enGrilla.banner!.link!, page.url()).pathname);
+      await plp.capturarEvidencia(cp, 3, 'destino del banner');
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-D-020 · Sponsor Carrusel (Tipo 3): se muestra el carrusel de productos patrocinados de la marca o campana (Desktop)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-D-020';
+      test.setTimeout(180000);
+      const { bloques } = await monetizacionDesktop(page, testData, cp);
+      const carruseles = bloques.filter((b) => /carousel/i.test(b.type));
+      exigir(
+        carruseles.some((b) => (b.products ?? []).length > 1),
+        `los Sponsor Carrusel de {PLP_URL_MONETIZACION} no tienen productos para navegar: ${carruseles.map((b) => `${b.position} con ${(b.products ?? []).length}`).join(', ') || '(ninguno)'}`,
+      );
+    });
+
+    test('TC-B2C35-D-021 · Maximo 4 componentes monetizados de un mismo tipo: uno al inicio y tres en la grilla (Desktop)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-D-021';
+      test.setTimeout(180000);
+      const { plp, bloques } = await monetizacionDesktop(page, testData, cp);
+      const porTipo = bloques.reduce<Record<string, number>>((acc, b) => ({ ...acc, [b.type]: (acc[b.type] ?? 0) + 1 }), {});
+      const tipo = Object.entries(porTipo).find(([, n]) => n >= 5)?.[0];
+      exigir(
+        tipo,
+        `{PLP_URL_MONETIZACION} no tiene 5 componentes de un mismo tipo configurados: ${Object.entries(porTipo).map(([t, n]) => `${t} ×${n}`).join(', ') || '(ninguno)'}`,
+      );
+      const delTipo = bloques.filter((b) => b.type === tipo);
+      const pintados = await plp.bloquesPatrocinadosEnPantalla([...new Set(delTipo.map((b) => b.banner?.title ?? ''))]);
+      const ubicaciones = pintados.flatMap((p) => p.ubicaciones);
+      test.info().annotations.push({ type: 'mostrados', description: `${tipo}: ${delTipo.length} configurados · ${pintados.map((p) => `"${p.titulo}" en ${p.ubicaciones.join('/') || '(no se muestra)'}`).join(' · ')}` });
+      for (const p of pintados.filter((x) => x.veces)) {
+        await plp.bloquePatrocinado(p.titulo).scrollIntoViewIfNeeded();
+        await plp.capturarEvidencia(cp, 3, `${p.titulo} (${p.ubicaciones.join('/')})`);
+      }
+      expect(ubicaciones.length, `se muestran 4 componentes ${tipo}; el quinto no`).toBe(4);
+      expect(ubicaciones.filter((u) => u === 'inicio').length, 'uno al inicio de la PLP').toBe(1);
+      expect(ubicaciones.filter((u) => u === 'medio').length, 'tres dentro de la grilla').toBe(3);
       await plp.capturarEvidencia(cp);
     });
   });
@@ -1162,6 +1427,7 @@ test.describe('B2C-35 — Listado de productos por categoria', () => {
       await plp.goto();
       const referencia = await contadorEstable(page, plp);
       test.info().annotations.push({ type: 'contador', description: `despacho: ${antes} · tras el cambio: ${despues} (sin recarga: ${sinRecarga}) · ${tienda} desde cero: ${referencia}` });
+      exigir(referencia !== antes, `{CATEGORY_N2_URL} tiene la misma cantidad de productos con {DIRECCION_DESPACHO_001} y con ${tienda} (${antes}): la actualización del contador no es observable`);
       expect(despues, `la cantidad corresponde a ${tienda}`).toBe(referencia);
       await plp.capturarEvidencia(cp);
     });
@@ -1264,6 +1530,281 @@ test.describe('B2C-35 — Listado de productos por categoria', () => {
       test.info().annotations.push({ type: 'disponibilidad', description: `${tiendaDespacho} → ${asignada.inventoryId}: ${skus.length} productos, ${skus.filter((s) => !enTienda[s]).length} sin stock en la tienda` });
       expect(distintos, `la PLP refleja el stock de ${tienda}`).toEqual([]);
       expect(sinEtiqueta, 'los productos sin stock muestran "Pronto disponible"').toEqual([]);
+      await plp.capturarEvidencia(cp);
+    });
+
+    // --- Corrida 2026-11-30 ----------------------------------------------------------------------
+    //
+    // Data reasignada con ok del analista (ver Desktop) y {PLP_URL_MAS_50} = pan-envasado (103
+    // productos). M-020 entra por {PLP_URL_MAS_50}: su paso 1 nombra {CATEGORY_N3_MAS_50_PRODS}
+    // ("Pan molde y pita"), que es un nombre y no una URL; las dos categorías tienen 103 productos.
+
+    test('TC-B2C35-M-004 · Verificar que un carrusel del Home vinculado a una categoría abre su PLP (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-M-004';
+      test.setTimeout(180000);
+      const home = await new HomePage(page).goto();
+      const carrusel = await idDeComponenteDelHome(page, tokenExigido(testData, 'HOME_CARRUSEL_N2'));
+      const destinos = await categoriasDelComponente(page, carrusel);
+      test.info().annotations.push({ type: 'carrusel', description: `${carrusel} → ${destinos.join(', ') || '(sin enlaces a categorías)'}` });
+      await page.locator(`[id="${carrusel}"]`).scrollIntoViewIfNeeded();
+      await home.capturarEvidencia(cp, 2, `carrusel ${carrusel} del Home`, { elemento: page.locator(`[id="${carrusel}"]`) });
+      const destino = destinos.find((c) => c.includes('_'));
+      exigir(destino, `{HOME_CARRUSEL_N2} no enlaza a ninguna categoría N2/N3 (enlaza a ${destinos.join(', ') || 'nada'})`);
+
+      await clicEnSlide(page, carrusel, destino);
+      await page.waitForURL(`**${destino}`, { timeout: 30000 });
+      const plp = new PLPCategoriaPage(page);
+      await plp.waitUntilReady();
+      await expect(plp.enlacesDeProducto.first(), 'la PLP vinculada con su listado').toBeVisible();
+      await plp.capturarEvidencia(cp, 4, `PLP ${slugDe(page.url())}`);
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-M-018 · Verificar que la grilla muestra 50 productos en la carga inicial (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-M-018';
+      test.setTimeout(150000);
+      const plp = await new PLPCategoriaPage(page, rutaDe(tokenExigido(testData, 'PLP_URL_MAS_50'))).goto();
+      await expect(plp.enlacesDeProducto.first()).toBeVisible({ timeout: 30000 });
+      const declarados = (await plp.productosDeclarados()) ?? 0;
+      exigir(declarados > 50, `{PLP_URL_MAS_50} tiene ${declarados} productos: el caso pide más de 50`);
+      await page.waitForTimeout(2000);
+      const inicial = await plp.productosEnLaGrilla();
+      test.info().annotations.push({ type: 'carga inicial', description: `${declarados} productos en la categoría · ${inicial.tarjetas} en la grilla (${inicial.distintos} distintos)` });
+      await plp.capturarEvidencia(cp, 2, `PLP con ${declarados} productos`);
+      expect(inicial.tarjetas, 'la carga inicial muestra 50 productos').toBe(50);
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-M-020 · Verificar que el scroll infinito carga el siguiente bloque de 50 productos (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-M-020';
+      test.setTimeout(180000);
+      const plp = await new PLPCategoriaPage(page, rutaDe(tokenExigido(testData, 'PLP_URL_MAS_50'))).goto();
+      await expect(plp.enlacesDeProducto.first()).toBeVisible({ timeout: 30000 });
+      const declarados = (await plp.productosDeclarados()) ?? 0;
+      exigir(declarados > 50, `{PLP_URL_MAS_50} tiene ${declarados} productos: el caso pide más de 50`);
+      await page.waitForTimeout(2000);
+      await plp.capturarEvidencia(cp, 2, 'carga inicial');
+
+      const scroll = await plp.cargarPorScroll(6);
+      const grilla = await plp.productosEnLaGrilla();
+      const [inicial, siguiente] = scroll.crecimientos;
+      test.info().annotations.push({
+        type: 'scroll',
+        description: `crecimientos ${scroll.crecimientos.map((c) => `${c.tarjetas}/${c.distintos}`).join(' → ')} · final ${grilla.tarjetas} tarjetas, ${grilla.distintos} distintos de ${declarados} · repetidos: ${grilla.repetidos.join(', ') || 'ninguno'}`,
+      });
+      await plp.capturarEvidencia(cp, 4, `listado tras el scroll (${grilla.tarjetas} tarjetas)`);
+      expect(scroll.paginacion, 'sin paginación').toBe(false);
+      expect(scroll.recargo, 'sin recargar la página').toBe(false);
+      expect(siguiente, 'el scroll agrega el siguiente bloque').toBeTruthy();
+      expect(siguiente.tarjetas - inicial.tarjetas, 'se agregan hasta 50 productos más').toBeGreaterThan(0);
+      expect(siguiente.tarjetas - inicial.tarjetas, 'se agregan hasta 50 productos más').toBeLessThanOrEqual(50);
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-M-026 · Verificar que el banner principal configurado se muestra bajo el breadcrumb y no es clickeable (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-M-026';
+      test.setTimeout(120000);
+      const url = tokenExigido(testData, 'PLP_URL_BANNER_PRINCIPAL');
+      const plp = await new PLPCategoriaPage(page, rutaDe(url)).goto();
+      await expect.poll(() => plp.bannerPrincipal().then((b) => !!b?.cargada), { timeout: 20000 }).toBe(true).catch(() => {});
+      const banner = await plp.bannerPrincipal();
+      exigir(banner, `${slugDe(url)} no muestra imagen de banner principal: la categoría no la tiene configurada`);
+      test.info().annotations.push({ type: 'banner', description: JSON.stringify(banner) });
+      await plp.capturarEvidencia(cp, 2, 'banner principal bajo el breadcrumb');
+      expect(banner.cargada, 'la imagen del banner carga').toBe(true);
+      expect(banner.enlace, 'el banner no es un enlace').toBeNull();
+
+      // Pasos 3 y 4 — tocarlo no navega.
+      const antes = page.url();
+      await plp.imagenDelMain(banner.indice).click();
+      await page.waitForTimeout(2500);
+      expect(page.url(), 'se mantiene en la PLP').toBe(antes);
+      await plp.capturarEvidencia(cp, 4, 'tras tocar el banner, sigue en la PLP');
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-M-028 · Verificar que el banner circular configurado se muestra bajo el título y navega a su link (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-M-028';
+      test.setTimeout(150000);
+      const url = tokenExigido(testData, 'PLP_URL_BANNER_CIRCULAR');
+      const plp = await new PLPCategoriaPage(page, rutaDe(url)).goto();
+      await expect.poll(async () => (await plp.bannersCirculares()).length, { timeout: 20000 }).toBeGreaterThan(0).catch(() => {});
+      const circulares = await plp.bannersCirculares();
+      exigir(circulares.length, `${slugDe(url)} no muestra banners circulares: la categoría no los tiene configurados`);
+      test.info().annotations.push({ type: 'circulares', description: circulares.map((c) => `${c.texto} → ${c.href}${c.imagen ? '' : ' (sin imagen)'}`).join(' · ') });
+      await plp.capturarEvidencia(cp, 2, 'banners circulares bajo el titulo');
+      expect(circulares.every((c) => c.imagen && c.texto), 'cada banner circular con imagen y nombre').toBe(true);
+
+      // Pasos 3 y 4 — tocar uno que no sea la categoría actual.
+      const elegido = circulares.find((c) => new URL(c.href, page.url()).pathname !== new URL(url).pathname) ?? circulares[0];
+      await plp.bannerCircular(elegido.href).click();
+      await expect.poll(() => new URL(page.url()).pathname, { timeout: 30000, message: `navega a ${elegido.href}` }).toBe(new URL(elegido.href, page.url()).pathname);
+      const destino = new PLPCategoriaPage(page);
+      await destino.waitUntilReady();
+      await destino.capturarEvidencia(cp, 4, `destino del banner ${elegido.texto}`);
+      await destino.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-M-030 · Verificar que el grid de banners configurado se muestra arriba del título de la categoría (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-M-030';
+      test.setTimeout(150000);
+      const url = tokenExigido(testData, 'PLP_URL_GRID_BANNERS');
+      const plp = await new PLPCategoriaPage(page, rutaDe(url)).goto();
+      await expect.poll(async () => (await plp.gridDeBanners()).length, { timeout: 20000 }).toBeGreaterThan(0).catch(() => {});
+      const grid = await plp.gridDeBanners();
+      exigir(grid.length, `${slugDe(url)} no muestra Grid de banners: la categoría no lo tiene configurado`);
+      test.info().annotations.push({ type: 'grid', description: grid.map((g) => `${g.texto} → ${g.href}${g.imagen ? '' : ' (sin imagen)'}`).join(' · ') });
+      await plp.capturarEvidencia(cp, 2, 'grid de banners arriba del titulo');
+      expect(grid.every((g) => g.imagen), 'los banners del grid cargan su imagen').toBe(true);
+
+      // Pasos 3 y 4 — tocar uno y llegar a su link.
+      await plp.main.locator(`a[href="${grid[0].href}"]`).filter({ has: page.locator('img') }).first().click();
+      await expect.poll(() => new URL(page.url()).pathname, { timeout: 30000, message: `navega a ${grid[0].href}` }).toBe(new URL(grid[0].href, page.url()).pathname);
+      const destino = new PLPCategoriaPage(page);
+      await destino.waitUntilReady();
+      await destino.capturarEvidencia(cp, 4, `destino del banner ${grid[0].texto}`);
+      await destino.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-M-032 · Verificar que si falla el servicio del grid de banners la PLP carga sin él (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-M-032';
+      test.setTimeout(150000);
+      const url = tokenExigido(testData, 'PLP_URL_GRID_BANNERS');
+      // Por URL directa (y desde el menú del Home) el grid llega renderizado desde el servidor y el
+      // navegador no lo pide. Desde la PLP padre, el enlace a la N2 navega en el cliente y la consulta
+      // `<categoria>-plp-grid-banner` sale del navegador, que es donde se puede bloquear.
+      const pedidos: string[] = [];
+      page.on('request', (r) => { if (/-plp-grid-banner/.test(r.url())) pedidos.push(r.url()); });
+      const ruta = new URL(url).pathname;
+      await new PLPCategoriaPage(page, ruta.slice(1).replace(/_[^_/]+$/, '')).goto();
+      const plp = new PLPCategoriaPage(page);
+      await plp.bloquearGrid();
+      await page.locator(`main a[href="${ruta}"]`).first().click();
+      await page.waitForURL(`**${ruta}`, { timeout: 30000 });
+      await plp.waitUntilReady();
+      await expect(plp.enlacesDeProducto.first(), 'la grilla de productos se muestra').toBeVisible({ timeout: 30000 });
+      exigir(pedidos.length, 'el navegador no pidió el contenido del grid: no se puede simular su fallo desde el navegador');
+      await expect(plp.botonFiltros.locator('visible=true').first(), 'los filtros se muestran').toBeVisible();
+      await expect(plp.pildoraTodo.locator('visible=true').first(), 'las píldoras se muestran').toBeVisible();
+      await page.waitForTimeout(2000);
+      const grid = await plp.gridDeBanners();
+      test.info().annotations.push({ type: 'grid con error', description: grid.length ? grid.map((g) => g.texto).join(', ') : '(no se muestra)' });
+      await plp.capturarEvidencia(cp, 2, 'PLP con la consulta del grid bloqueada');
+      const errores = await page.getByText(/error|algo sali[óo] mal|no pudimos/i).locator('visible=true').count();
+
+      // Precondición, comprobada después para no dejar el grid en caché: sin bloqueo la categoría lo muestra.
+      await plp.liberarProductos();
+      const conGrid = await new PLPCategoriaPage(page, rutaDe(url)).goto();
+      await expect.poll(async () => (await conGrid.gridDeBanners()).length, { timeout: 20000 }).toBeGreaterThan(0).catch(() => {});
+      exigir((await conGrid.gridDeBanners()).length, `${slugDe(url)} no tiene Grid de banners configurado`);
+      await conGrid.capturarEvidencia(cp, 2, 'referencia: la misma PLP sin bloqueo muestra el grid');
+
+      expect(grid, 'con la consulta bloqueada el grid de banners no se muestra').toEqual([]);
+      expect(errores, 'sin mensajes de error').toBe(0);
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-M-033 · Verificar que la PLP muestra el componente de monetización configurado (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-M-033';
+      test.setTimeout(180000);
+      const url = tokenExigido(testData, 'PLP_URL_MONETIZACION');
+      const plp = new PLPCategoriaPage(page, rutaDe(url));
+      const mon = plp.observarMonetizacion();
+      await plp.goto();
+      await expect.poll(() => mon.bloques !== undefined, { timeout: 30000, message: 'respuesta de sponsored-blocks' }).toBe(true);
+      const bloques = mon.bloques ?? [];
+      exigir(bloques.length, `{PLP_URL_MONETIZACION} (${slugDe(url)}) no tiene componentes de monetización configurados`);
+      await plp.recorrerHastaElFinal();
+
+      const titulos = [...new Set(bloques.map((b) => b.banner?.title ?? '').filter(Boolean))];
+      const pintados = await plp.bloquesPatrocinadosEnPantalla(titulos);
+      const porTipo = bloques.reduce<Record<string, number>>((acc, b) => ({ ...acc, [b.type]: (acc[b.type] ?? 0) + 1 }), {});
+      test.info().annotations.push({ type: 'configurados', description: bloques.map((b) => `${b.type}@${b.position} "${b.banner?.title}"`).join(' · ') });
+      test.info().annotations.push({ type: 'en pantalla', description: pintados.map((p) => `"${p.titulo}" ×${p.veces} en ${p.ubicaciones.join('/')}${p.imagenCargada ? '' : ' (imagen no carga)'}`).join(' · ') });
+      for (const t of titulos) {
+        await plp.bloquePatrocinado(t).scrollIntoViewIfNeeded();
+        await plp.capturarEvidencia(cp, 3, `bloque patrocinado "${t}"`);
+      }
+      for (const b of bloques) {
+        const p = pintados.find((x) => x.titulo === b.banner?.title);
+        const donde = b.position === 'bottom' ? 'final' : b.position === 'top' ? 'inicio' : 'medio';
+        expect(p?.ubicaciones ?? [], `${b.type} "${b.banner?.title}" se muestra en su posición (${b.position})`).toContain(donde);
+      }
+      expect(Math.max(...Object.values(porTipo)), 'máximo 4 de un mismo tipo').toBeLessThanOrEqual(4);
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-M-040 · Verificar que la PLP hija de una categoría top con SEO muestra el bloque SEO al final (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-M-040';
+      test.setTimeout(150000);
+      const url = tokenExigido(testData, 'PLP_URL_SEO');
+      const plp = await new PLPCategoriaPage(page, rutaDe(url)).goto();
+      await plp.recorrerHastaElFinal();
+      await expect(plp.bloqueSeo, 'al final se muestra el bloque SEO').toBeVisible({ timeout: 20000 });
+      await plp.bloqueSeo.scrollIntoViewIfNeeded();
+      const texto = (await page.locator('.plp-seo-links').innerText().catch(() => '')).replace(/\s+/g, ' ');
+      test.info().annotations.push({ type: 'SEO', description: texto });
+      await plp.capturarEvidencia(cp, 3, 'bloque SEO al final de la PLP', { elemento: plp.bloqueSeo });
+      exigir(/bases legales/i.test(texto) && /pol[ií]ticas de privacidad/i.test(texto), `el contenido SEO de la categoría top no trae "Bases legales" ni "Políticas de privacidad" (dice: "${texto.slice(0, 160)}")`);
+      await expect(page.locator('.plp-seo-links'), 'con el texto de Bases legales y Políticas de privacidad').toContainText(/revisa tambi[ée]n las bases legales y las pol[ií]ticas de privacidad/i);
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-M-041 · Verificar que los links del bloque SEO redirigen a Bases legales y Políticas de privacidad (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-M-041';
+      test.setTimeout(180000);
+      const url = tokenExigido(testData, 'PLP_URL_SEO');
+      const plp = await new PLPCategoriaPage(page, rutaDe(url)).goto();
+      await plp.recorrerHastaElFinal();
+      await expect(plp.bloqueSeo, 'se muestra el bloque SEO').toBeVisible({ timeout: 20000 });
+      await plp.bloqueSeo.scrollIntoViewIfNeeded();
+      await plp.capturarEvidencia(cp, 3, 'bloque SEO', { elemento: plp.bloqueSeo });
+      const bases = page.locator('.plp-seo-links a').filter({ hasText: /bases legales/i });
+      const politicas = page.locator('.plp-seo-links a').filter({ hasText: /pol[ií]ticas de privacidad/i });
+      const enlaces = await page.locator('.plp-seo-links a').allInnerTexts();
+      exigir((await bases.count()) && (await politicas.count()), `el bloque SEO no trae los links "Bases legales" ni "Políticas de privacidad" (trae: ${enlaces.join(', ')})`);
+      await bases.first().click();
+      await expect(page, 'abre Bases legales').toHaveURL(/bases/i, { timeout: 30000 });
+      await plp.capturarEvidencia(cp, 4, 'Bases legales');
+      await plp.goto();
+      await plp.recorrerHastaElFinal();
+      await politicas.first().click();
+      await expect(page, 'abre Políticas de privacidad').toHaveURL(/privacidad/i, { timeout: 30000 });
+      await plp.capturarEvidencia(cp, 6, 'Politicas de privacidad');
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-M-042 · Verificar que sin SEO en la categoría top sus PLP hijas no muestran el bloque SEO (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-M-042';
+      test.setTimeout(180000);
+      const url = tokenExigido(testData, 'PLP_URL_SIN_SEO');
+      const plp = await new PLPCategoriaPage(page, rutaDe(url)).goto();
+      await plp.cargarPorScroll(4);
+      await plp.recorrerHastaElFinal();
+      const espacio = await plp.espacioBajoElListado();
+      test.info().annotations.push({ type: 'final', description: `espacio entre el listado y el pie: ${espacio} px` });
+      await plp.capturarEvidencia(cp, 3, `final de ${slugDe(url)}`);
+      await expect(plp.bloqueSeo, 'no se muestra el bloque SEO').toHaveCount(0);
+      expect(espacio, 'no queda espacio vacío al final').toBeLessThan(150);
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C35-M-043 · Verificar que un error del componente SEO lo oculta sin afectar el resto de la PLP (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-M-043';
+      test.setTimeout(150000);
+      const url = tokenExigido(testData, 'PLP_URL_SEO');
+      const plp = new PLPCategoriaPage(page, rutaDe(url));
+      await plp.bloquearSeo();
+      await plp.goto();
+      await expect(plp.enlacesDeProducto.first(), 'el listado se muestra').toBeVisible({ timeout: 30000 });
+      await expect(plp.botonFiltros.locator('visible=true').first(), 'los filtros se muestran').toBeVisible();
+      await expect(plp.pildoraTodo.locator('visible=true').first(), 'las píldoras se muestran').toBeVisible();
+      await plp.capturarEvidencia(cp, 2, 'PLP con la consulta SEO bloqueada');
+      await plp.recorrerHastaElFinal();
+      await plp.capturarEvidencia(cp, 3, 'final de la PLP sin bloque SEO');
+      await expect(plp.bloqueSeo, 'el bloque SEO no aparece').toHaveCount(0);
+      await expect(page.getByText(/error|algo sali[óo] mal|no pudimos/i).locator('visible=true'), 'sin mensajes de error visibles').toHaveCount(0);
+      await plp.liberarProductos();
       await plp.capturarEvidencia(cp);
     });
   });

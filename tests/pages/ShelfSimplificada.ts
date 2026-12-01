@@ -39,7 +39,8 @@ export class ShelfSimplificada {
   /** Todas las shelves del modal, en el orden en que se renderizan. */
   get todas(): Locator {
     return this.buscador.contenedor
-      .locator('div:has(> div > button[aria-label="Guardar en favoritos"])')
+      // El botón dice "Quitar de favoritos" cuando el producto ya está en favoritos de la cuenta.
+      .locator('div:has(> div > button[aria-label="Guardar en favoritos"]), div:has(> div > button[aria-label="Quitar de favoritos"])')
       .locator('visible=true');
   }
 
@@ -72,7 +73,7 @@ export class ShelfSimplificadaItem {
   }
 
   get favoritos(): Locator {
-    return this.root.locator('button[aria-label="Guardar en favoritos"]');
+    return this.root.locator('button[aria-label="Guardar en favoritos"], button[aria-label="Quitar de favoritos"]');
   }
 
   /** El botón que lleva el nombre: su texto es "Marca | Nombre". */
@@ -112,7 +113,7 @@ export class ShelfSimplificadaItem {
       return {
         cucarda: cuc ? caja(cuc) : null,
         imagen: caja(shelf.querySelector('img')!),
-        favoritos: caja(shelf.querySelector('button[aria-label="Guardar en favoritos"]')!),
+        favoritos: caja(shelf.querySelector('button[aria-label="Guardar en favoritos"], button[aria-label="Quitar de favoritos"]')!),
         colorTexto: cuc ? getComputedStyle(cuc).color : null,
       };
     }, texto);
@@ -154,7 +155,8 @@ export class ShelfSimplificadaItem {
       const formato = hojas.find((e) =>
         /^[0-9.,]+\s*(kg|g|gr|lt|l|ml|un|cc)\.?$/i.test((e.textContent ?? '').trim()),
       );
-      const nombre = [...shelf.querySelectorAll('button')].find((b) =>
+      // El nombre "Marca | Nombre" viene en un botón o en un enlace a la PDP, según el render.
+      const nombre = [...shelf.querySelectorAll('button, a')].find((b) =>
         / \| /.test((b as HTMLElement).innerText ?? ''),
       );
       const agregar = [...shelf.querySelectorAll('button')].find((b) =>
@@ -178,7 +180,7 @@ export class ShelfSimplificadaItem {
 
       return {
         imagen: top(img),
-        favoritos: top(shelf.querySelector('button[aria-label="Guardar en favoritos"]')),
+        favoritos: top(shelf.querySelector('button[aria-label="Guardar en favoritos"], button[aria-label="Quitar de favoritos"]')),
         cucarda: top(cucarda),
         precio: top(precio),
         nombre: top(nombre),

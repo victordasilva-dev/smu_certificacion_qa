@@ -453,16 +453,31 @@ export class PLPCategoriaPage extends BasePage {
     return this.main.locator('div:has(> div > button[aria-label="Guardar en favoritos"])').filter({ has: this.page.locator('a[href$=".html"]') });
   }
 
+  /**
+   * Las tarjetas completas de la grilla en el viewport actual.
+   *
+   * En Desktop (corrida 2026-11-30) el contenedor que ancla `shelvesMobile` envuelve solo la imagen
+   * y el corazón: precio, nombre y "Agregar" están un nivel más arriba. Leer la disponibilidad desde
+   * ahí da todas las tarjetas como "sin Agregar", que es un fallo del script y no del producto.
+   */
+  get tarjetasDeLaGrilla(): Locator {
+    const ancho = this.page.viewportSize()?.width ?? 1440;
+    if (ancho < 768) return this.shelvesMobile;
+    // Corazón → su div → el div de la imagen → la tarjeta. (`:has()` no se puede anidar en CSS.)
+    return this.main.locator('button[aria-label="Guardar en favoritos"]').locator('xpath=../../..');
+  }
+
   /** Lo que muestra cada tarjeta de la grilla: imagen, nombre, precio y si ofrece Agregar. */
   async contenidoDeLasTarjetas(): Promise<{ nombre: string; imagen: boolean; precio: boolean; agregar: boolean; sinStock: boolean }[]> {
+    const tarjetasGrilla = this.tarjetasDeLaGrilla;
     // Las imágenes cargan en diferido: cada tarjeta se lleva a la vista antes de medir.
-    const total = await this.shelvesMobile.count();
+    const total = await tarjetasGrilla.count();
     for (let i = 0; i < total; i += 1) {
-      await this.shelvesMobile.nth(i).scrollIntoViewIfNeeded().catch(() => {});
+      await tarjetasGrilla.nth(i).scrollIntoViewIfNeeded().catch(() => {});
       await this.page.waitForTimeout(250);
     }
     await this.page.waitForTimeout(1500);
-    return this.shelvesMobile.evaluateAll((tarjetas) =>
+    return tarjetasGrilla.evaluateAll((tarjetas) =>
       tarjetas.map((t) => {
         const texto = (t as HTMLElement).innerText;
         const img = t.querySelector('img') as HTMLImageElement | null;
@@ -483,7 +498,7 @@ export class PLPCategoriaPage extends BasePage {
    */
   async disponibilidadPorSku(): Promise<Record<string, boolean>> {
     await this.contenidoDeLasTarjetas();
-    const filas = await this.shelvesMobile.evaluateAll((tarjetas) =>
+    const filas = await this.tarjetasDeLaGrilla.evaluateAll((tarjetas) =>
       tarjetas.map((t) => {
         const href = t.querySelector('a[href$=".html"]')?.getAttribute('href') ?? '';
         const sku = href.match(/(\d{6,}-[A-Z]+)\.html$/)?.[1] ?? '';
@@ -687,5 +702,205 @@ export class PLPCategoriaPage extends BasePage {
 
   async posicionDeScroll(): Promise<number> {
     return this.page.evaluate(() => Math.round(window.scrollY));
+  }
+
+  // --- Banners, monetización, SEO, paginación y scroll infinito (corrida 2026-11-30) ------------
+  //
+  // Lo que la exploración dejó claro:
+  // - El banner principal es una `<img>` suelta entre el breadcrumb y el título, sin enlace
+  //   (atributo de categoría `c_slotBannerImage`).
+  // - Los banners circulares son enlaces con imagen y nombre entre el título y la fila de píldoras
+  //   (content asset `<categoria>-plp-banner-circular`).
+  // - La monetización llega de `custom/smu-plp/.../sponsored-blocks?c_placementId=plp<Categoria>`:
+  //   cada bloque trae `type` (`banner`, `carousel-products`…), `position` (`middle`, `bottom`…) y
+  //   su `banner` (imagen, título, link). En la grilla se pinta como una tarjeta o banner con el
+  //   título en el `alt` y la etiqueta "Patrocinado".
+  // - El SEO es el HTML del content asset `<top>-plp-links-seo`, con la clase `plp-seo-links`.
+  // - Desktop pagina con `nav[aria-label="Paginación"]`; Mobile agrega bloques de 50 al hacer
+  //   scroll, sin paginación.
+
+  /** El banner principal: la imagen entre el breadcrumb y el título (null si no hay). */
+  async bannerPrincipal(): Promise<{ indice: number; cargada: boolean; enlace: string | null } | null> {
+    return this.page.evaluate(() => {
+      const bc = document.querySelector('nav[aria-label="Breadcrumb"]')!.getBoundingClientRect();
+      const h1 = document.querySelector('main h1')!.getBoundingClientRect();
+      const imgs = [...document.querySelectorAll('main img')] as HTMLImageElement[];
+      const indice = imgs.findIndex((i) => {
+        const r = i.getBoundingClientRect();
+        return r.height > 0 && r.top >= bc.bottom - 1 && r.bottom <= h1.top + 1;
+      });
+      if (indice < 0) return null;
+      const img = imgs[indice];
+      return { indice, cargada: img.naturalWidth > 0, enlace: img.closest('a')?.getAttribute('href') ?? null };
+    });
+  }
+
+  imagenDelMain(indice: number): Locator {
+    return this.main.locator('img').nth(indice);
+  }
+
+  /** Los banners circulares: enlaces con imagen entre el título y las píldoras. */
+  async bannersCirculares(): Promise<{ texto: string; href: string; imagen: boolean }[]> {
+    return this.page.evaluate(() => {
+      const h1 = document.querySelector('main h1')!.getBoundingClientRect();
+      const todo = [...document.querySelectorAll('main a, main button')].find((e) => /^tod(o|as)$/i.test((e.textContent ?? '').trim()) && (e as HTMLElement).offsetParent !== null);
+      const limite = todo ? todo.getBoundingClientRect().top : h1.bottom + 400;
+      return [...document.querySelectorAll('main a')]
+        .filter((a) => {
+          const r = a.getBoundingClientRect();
+          return r.height > 0 && r.top >= h1.bottom - 1 && r.bottom <= limite + 1 && a.querySelector('img');
+        })
+        .map((a) => ({
+          texto: (a.textContent ?? '').trim(),
+          href: a.getAttribute('href') ?? '',
+          imagen: (a.querySelector('img') as HTMLImageElement).naturalWidth > 0,
+        }));
+    });
+  }
+
+  /**
+   * El Grid de banners: enlaces con imagen **sobre** el título. El storefront lo pinta con el cuerpo
+   * de `<categoria>-plp-grid-banner` solo si la categoría no tiene banner circular (si lo tiene, usa
+   * el del circular).
+   */
+  async gridDeBanners(): Promise<{ texto: string; href: string; imagen: boolean }[]> {
+    return this.page.evaluate(() => {
+      const h1 = document.querySelector('main h1')!.getBoundingClientRect();
+      return [...document.querySelectorAll('main a')]
+        .filter((a) => {
+          const r = a.getBoundingClientRect();
+          return r.height > 0 && r.bottom <= h1.top + 1 && a.querySelector('img');
+        })
+        .map((a) => ({
+          texto: (a.textContent ?? '').trim(),
+          href: a.getAttribute('href') ?? '',
+          imagen: (a.querySelector('img') as HTMLImageElement).naturalWidth > 0,
+        }));
+    });
+  }
+
+  /** Bloquea la consulta del contenido del Grid de banners (Network request blocking). */
+  async bloquearGrid(): Promise<void> {
+    await this.page.route(/\/contents\/[^/?]+-plp-grid-banner/, (route) => route.abort('blockedbyclient'));
+  }
+
+  bannerCircular(href: string): Locator {
+    return this.main.locator(`a[href="${href}"]`).filter({ has: this.page.locator('img') }).first();
+  }
+
+  /** Registra la respuesta de `sponsored-blocks` de la PLP. Se engancha antes de navegar. */
+  observarMonetizacion(): { placement?: string; bloques?: { type: string; position: string; banner?: { title?: string; link?: string; image?: string }; products?: unknown[] }[] } {
+    const estado: { placement?: string; bloques?: { type: string; position: string; banner?: { title?: string; link?: string; image?: string }; products?: unknown[] }[] } = {};
+    this.page.on('response', async (r) => {
+      if (!/\/sponsored-blocks\?/.test(r.url())) return;
+      const cuerpo = await r.json().catch(() => null);
+      estado.placement = new URL(r.url()).searchParams.get('c_placementId') ?? undefined;
+      estado.bloques = r.ok() && Array.isArray(cuerpo?.data) ? cuerpo.data : [];
+    });
+    return estado;
+  }
+
+  /** Lleva la página hasta el final, dando tiempo a lo que carga en diferido. */
+  async recorrerHastaElFinal(pasos = 12): Promise<void> {
+    for (let i = 0; i < pasos; i += 1) {
+      const fin = await this.page.evaluate(() => {
+        window.scrollBy(0, Math.round(window.innerHeight * 0.8));
+        return window.scrollY + window.innerHeight >= document.body.scrollHeight - 5;
+      });
+      await this.page.waitForTimeout(600);
+      if (fin) break;
+    }
+    await this.page.waitForTimeout(1500);
+  }
+
+  /**
+   * Dónde se pintó cada bloque patrocinado, buscado por el título que trae la API (va en el `alt`
+   * de su imagen o en su encabezado), respecto de la grilla: antes de la primera tarjeta, entre
+   * tarjetas (la grilla continúa después) o después de la última.
+   */
+  async bloquesPatrocinadosEnPantalla(titulos: string[]): Promise<{ titulo: string; veces: number; ubicaciones: string[]; imagenCargada: boolean }[]> {
+    return this.page.evaluate((lista) => {
+      const tarjetas = [...document.querySelectorAll('main a[href$=".html"]')].map((a) => a.getBoundingClientRect().top + window.scrollY);
+      const primera = Math.min(...tarjetas);
+      const ultima = Math.max(...tarjetas);
+      return lista.map((titulo) => {
+        const imgs = ([...document.querySelectorAll('main img')] as HTMLImageElement[]).filter((i) => i.alt.trim() === titulo.trim() && i.getBoundingClientRect().height > 0);
+        const ubicaciones = imgs.map((i) => {
+          const y = i.getBoundingClientRect().top + window.scrollY;
+          return y < primera ? 'inicio' : y > ultima ? 'final' : 'medio';
+        });
+        return { titulo, veces: imgs.length, ubicaciones, imagenCargada: imgs.every((i) => i.naturalWidth > 0) };
+      });
+    }, titulos);
+  }
+
+  bloquePatrocinado(titulo: string): Locator {
+    return this.main.locator(`img[alt="${titulo.replace(/"/g, '\\"')}"]`).first();
+  }
+
+  /** El bloque SEO del final de la PLP. */
+  get bloqueSeo(): Locator {
+    return this.page.locator('.plp-seo-links').or(this.page.getByText(/^revisa tambi[ée]n:?$/i)).first();
+  }
+
+  /** Bloquea la consulta del contenido SEO (Network request blocking). */
+  async bloquearSeo(): Promise<void> {
+    await this.page.route(/\/contents\/[^/?]+-plp-links-seo/, (route) => route.abort('blockedbyclient'));
+  }
+
+  /** Separación entre el final del listado y el pie de página (en px). */
+  async espacioBajoElListado(): Promise<number> {
+    return this.page.evaluate(() => {
+      const tarjetas = [...document.querySelectorAll('main a[href$=".html"]')].filter((a) => a.getBoundingClientRect().height > 0);
+      const fin = Math.max(...tarjetas.map((a) => (a.closest('div:has(button[aria-label="Guardar en favoritos"])') ?? a).getBoundingClientRect().bottom + window.scrollY));
+      const pie = document.querySelector('footer') ?? [...document.querySelectorAll('body *')].find((e) => /centro de ayuda/i.test(e.textContent ?? '') && e.children.length < 4);
+      const pieY = pie ? pie.getBoundingClientRect().top + window.scrollY : document.body.scrollHeight;
+      return Math.round(pieY - fin);
+    });
+  }
+
+  /** La paginación de Desktop. */
+  get paginacion(): Locator {
+    return this.page.locator('nav[aria-label="Paginación"]');
+  }
+
+  paginaN(n: number): Locator {
+    return this.paginacion.getByRole('button', { name: `Página ${n}`, exact: true });
+  }
+
+  /** Productos distintos y tarjetas pintadas en la grilla (enlaces `.html` con texto). */
+  async productosEnLaGrilla(): Promise<{ tarjetas: number; distintos: number; repetidos: string[] }> {
+    return this.page.evaluate(() => {
+      const h = [...document.querySelectorAll('main a[href$=".html"]')].filter((a) => (a.textContent ?? '').trim()).map((a) => a.getAttribute('href')!);
+      const repetidos = [...new Set(h.filter((x, i) => h.indexOf(x) !== i))];
+      return { tarjetas: h.length, distintos: new Set(h).size, repetidos };
+    });
+  }
+
+  /**
+   * Hace scroll hasta el final del listado `veces` veces y registra cada vez que la grilla creció:
+   * cuántas tarjetas había, si la página se recargó y si apareció la paginación.
+   */
+  async cargarPorScroll(veces = 6): Promise<{ crecimientos: { tarjetas: number; distintos: number }[]; recargo: boolean; paginacion: boolean }> {
+    await this.page.evaluate(() => {
+      const w = window as unknown as { __sinRecarga: boolean; __crec: { tarjetas: number; distintos: number }[] };
+      w.__sinRecarga = true;
+      w.__crec = [];
+      const leer = () => {
+        const h = [...document.querySelectorAll('main a[href$=".html"]')].filter((a) => (a.textContent ?? '').trim()).map((a) => a.getAttribute('href'));
+        const ult = w.__crec[w.__crec.length - 1];
+        if (!ult || ult.tarjetas !== h.length) w.__crec.push({ tarjetas: h.length, distintos: new Set(h).size });
+      };
+      leer();
+      new MutationObserver(leer).observe(document.querySelector('main')!, { childList: true, subtree: true });
+    });
+    for (let i = 0; i < veces; i += 1) {
+      await this.page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      await this.page.waitForTimeout(2500);
+    }
+    return this.page.evaluate(() => {
+      const w = window as unknown as { __sinRecarga?: boolean; __crec: { tarjetas: number; distintos: number }[] };
+      return { crecimientos: w.__crec ?? [], recargo: !w.__sinRecarga, paginacion: !!document.querySelector('nav[aria-label="Paginación"]') };
+    });
   }
 }

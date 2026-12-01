@@ -38,37 +38,32 @@ export class ModuloBomba {
 
   /**
    * La configuración publicada del componente, leída del JSON de Page Designer embebido en el
-   * HTML. Se recorta el objeto por balanceo de llaves desde el `{"data":` que precede al `typeId`.
+   * HTML (`#mobify-data`).
    */
   async config(): Promise<ConfigModuloBomba | null> {
     return this.page.evaluate((tipo) => {
-      const html = document.documentElement.outerHTML
-        .replace(/\\+"/g, '"')
-        .replace(/\\u002F/g, '/');
-      const i = html.indexOf(`"typeId":"${tipo}"`);
-      if (i === -1) return null;
-      const ini = html.lastIndexOf('{"data":{', i);
-      if (ini === -1) return null;
-      let prof = 0;
-      let fin = -1;
-      for (let k = ini + 8; k < html.length; k++) {
-        const c = html[k];
-        if (c === '{') prof++;
-        else if (c === '}') {
-          prof--;
-          if (prof === 0) {
-            fin = k;
-            break;
-          }
+      // El estado que el servidor embebe en #mobify-data trae la página de Page Designer completa:
+      // se busca ahí el componente por su typeId (antes se recortaba el HTML, y desde que el
+      // componente trae tiles en `regions` ese recorte tomaba el id de un hijo).
+      const raw = document.getElementById('mobify-data')?.textContent;
+      if (!raw) return null;
+      let hallado: { id: string; data: Record<string, unknown> } | null = null;
+      const buscar = (n: unknown): void => {
+        if (hallado || !n || typeof n !== 'object') return;
+        const o = n as Record<string, unknown>;
+        if (o.typeId === tipo && typeof o.id === 'string') {
+          hallado = { id: o.id, data: (o.data as Record<string, unknown>) ?? {} };
+          return;
         }
-      }
+        Object.values(o).forEach(buscar);
+      };
       try {
-        const data = JSON.parse(html.slice(ini + 8, fin + 1));
-        const id = html.slice(fin, i).match(/"id":"([^"]+)"/)?.[1] ?? '';
-        return { ...data, id };
+        buscar(JSON.parse(raw));
       } catch {
         return null;
       }
+      const h = hallado as { id: string; data: Record<string, unknown> } | null;
+      return h ? { ...h.data, id: h.id } : null;
     }, ModuloBomba.TIPO);
   }
 

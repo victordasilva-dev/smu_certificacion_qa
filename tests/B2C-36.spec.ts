@@ -5,6 +5,13 @@ import { HomePage } from './pages/HomePage';
 import { ModalCategorias } from './pages/ModalCategorias';
 import { PDPPage } from './pages/PDPPage';
 import { PLPCategoriaN1Page } from './pages/PLPCategoriaN1Page';
+import { PLPCategoriaPage } from './pages/PLPCategoriaPage';
+import { MetodoEntregaModal } from './pages/MetodoEntregaModal';
+import { HeaderFull } from './pages/HeaderFull';
+import { AgotarseModal } from './pages/AgotarseModal';
+import { LoginModal } from './pages/LoginModal';
+import { MOBILE } from './support/viewports';
+import { exigir } from './support/precondicion';
 
 /**
  * B2C-36 — Product List Page (PLP) N1.
@@ -43,8 +50,11 @@ function baseDeclarada(testData: Parameters<typeof token>[0]): string {
 }
 
 /** Espera la taxonomía de una N1 (las N2 en el orden de Business Manager). */
-function esperarTaxonomia(page: Page, timeout = 45000): Promise<Response> {
-  return page.waitForResponse((r) => /\/categories\/[^/?]+\?/.test(r.url()), { timeout });
+function esperarTaxonomia(page: Page, timeout = 45000, slug?: string): Promise<Response> {
+  // En Mobile el menú del Home pide sus propias categorías antes que la PLP: con `slug` se espera
+  // la taxonomía de esa N1 y no la primera respuesta de categorías que llegue.
+  const re = slug ? new RegExp(`/categories/${slug}\\?`) : /\/categories\/[^/?]+\?/;
+  return page.waitForResponse((r) => re.test(r.url()), { timeout });
 }
 
 /** Nombres de las subcategorías que devuelve la taxonomía, en el orden configurado en BM. */
@@ -75,6 +85,101 @@ async function entrarAN1(page: Page, modal: ModalCategorias, nombre: string): Pr
 
 /** El slug de la categoría en curso, leído de la URL. */
 const slugDe = (page: Page) => new URL(page.url()).pathname.split('/').pop()!;
+
+// --- Corrida 2026-11-30: ayudas para D-004, D-012, D-013 y los Mobile -------------------------
+
+/** Un token que la fila declara, exigido. */
+function req(testData: Parameters<typeof token>[0], nombre: string): string {
+  const v = token(testData, nombre);
+  if (!v) throw new Error(`Falta {${nombre}} en el Excel de data: la fila del TC lo declara`);
+  return v;
+}
+
+/** Home → menú de categorías (Mobile) → cabecera de la N1: navegación SPA, con red interceptable. */
+async function n1DesdeMenuMobile(page: Page, urlN1: string, esperarTitulo = true): Promise<PLPCategoriaN1Page> {
+  const nombre = await PLPCategoriaPage.nombreDeCategoria(page, urlN1);
+  const home = await new HomePage(page).goto();
+  const modal = await home.header.abrirCategoriasMobile();
+  await modal.irACategoriaN1(nombre);
+  const plp = new PLPCategoriaN1Page(page);
+  if (esperarTitulo) {
+    await expect(plp.titulo).toHaveText(nombre, { timeout: 60000 });
+    await plp.cookies.aceptarSiAparece();
+  }
+  return plp;
+}
+
+async function abrirMetodoDeEntrega(page: Page): Promise<MetodoEntregaModal> {
+  await new HeaderFull(page).storeLocator.click();
+  return new MetodoEntregaModal(page).esperarAbierto();
+}
+
+/** Deja "Retiro en tienda" con `tienda` (mismo flujo que B2C-35). */
+async function fijarRetiro(page: Page, modal: MetodoEntregaModal, tienda: string): Promise<void> {
+  await modal.tabRetiroEnTienda.click();
+  await modal.elegirTienda(tienda);
+  const agotarse = new AgotarseModal(page);
+  if (await agotarse.root.waitFor({ state: 'visible', timeout: 8000 }).then(() => true, () => false)) {
+    await agotarse.botonSi.click();
+  }
+  await new LoginModal(page).cerrarSiAparece();
+  const sinMarca = tienda.replace(/^unimarc\s+/i, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  await expect(new HeaderFull(page).storeLocator).toContainText(new RegExp(sinMarca, 'i'), { timeout: 45000 });
+}
+
+/** Deja "Despacho a domicilio" con `direccion` como invitado, desde el Home. */
+async function fijarDespacho(page: Page, direccion: string): Promise<void> {
+  const home = await new HomePage(page).goto();
+  await home.header.storeLocator.click();
+  const modal = await new MetodoEntregaModal(page).esperarAbierto();
+  // Google escribe completa la abreviatura inicial ("A. Las Condes" -> "Avenida Las Condes"): se
+  // compara desde la palabra siguiente.
+  const calleYNumero = direccion.match(/^(.*?\d+)/)![1].replace(/^\S+\.\s+/, '');
+  await modal.fijarDireccionComoInvitado(direccion, new RegExp(calleYNumero.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'), 'i'));
+}
+
+/** El contador de la PLP, esperado hasta que se estabiliza (dos lecturas iguales seguidas). */
+async function contadorEstable(page: Page, plp: { productosDeclarados(): Promise<number | null> }): Promise<number> {
+  let anterior = -1;
+  for (let i = 0; i < 20; i += 1) {
+    const actual = (await plp.productosDeclarados()) ?? -1;
+    if (actual >= 0 && actual === anterior) return actual;
+    anterior = actual;
+    await page.waitForTimeout(1500);
+  }
+  return anterior;
+}
+
+/** El id del componente de Page Designer del Home que se llama como el token. */
+async function idDeComponenteDelHome(page: Page, nombre: string): Promise<string> {
+  const html = await page.content();
+  const id = html.match(new RegExp(`"id":"([^"]+)","localized":(?:true|false),"name":"${nombre}"`))?.[1];
+  if (!id) throw new Error(`El Home no tiene un componente llamado "${nombre}"`);
+  return id;
+}
+
+async function categoriasDelComponente(page: Page, id: string): Promise<string[]> {
+  return page.locator(`[id="${id}"] a[href*="/category/"]`).evaluateAll((as) => [
+    ...new Set(as.map((a) => new URL(a.getAttribute('href')!, location.origin).pathname)),
+  ]);
+}
+
+/** Clic en el enlace de un carrusel del Home cuando su slide está en pantalla (avanza solo). */
+async function clicEnSlide(page: Page, id: string, destino: string): Promise<void> {
+  const enlaces = page.locator(`[id="${id}"] a[href$="${destino}"]`);
+  const ancho = page.viewportSize()!.width;
+  let indice = -1;
+  await expect
+    .poll(async () => {
+      for (let i = 0; i < (await enlaces.count()); i += 1) {
+        const caja = await enlaces.nth(i).boundingBox();
+        if (caja && caja.width > 0 && caja.x >= -2 && caja.x + caja.width <= ancho + 2) { indice = i; return true; }
+      }
+      return false;
+    }, { timeout: 60000, message: `la slide que enlaza a ${destino} entra en pantalla` })
+    .toBe(true);
+  await enlaces.nth(indice).click();
+}
 
 test.describe('B2C-36 — Product List Page (PLP) N1', () => {
   test.describe('Desktop 1440x900', () => {
@@ -315,11 +420,11 @@ test.describe('B2C-36 — Product List Page (PLP) N1', () => {
       await plpSinN2.capturarEvidencia(cp);
     });
 
-    test('TC-B2C36-D-007 · Hacer clic en una pildora de subcategoria N2 navega a la PLP N2 correspondiente y resetea los filtros previos (Desktop)', async ({
+    test('TC-B2C36-D-006 · Hacer clic en una pildora de subcategoria N2 navega a la PLP N2 correspondiente y resetea los filtros previos (Desktop)', async ({
       page,
       testData,
     }) => {
-      const cp = 'TC-B2C36-D-007';
+      const cp = 'TC-B2C36-D-006';
       test.setTimeout(300000);
       expect(baseDeclarada(testData)).toContain('http');
 
@@ -380,11 +485,11 @@ test.describe('B2C-36 — Product List Page (PLP) N1', () => {
       await n2.capturarEvidencia(cp);
     });
 
-    test('TC-B2C36-D-008 · En Desktop, el carrusel de una subcategoria N2 permite desplazamiento con controles y Mostrar todos redirige a la PLP N2 (Desktop)', async ({
+    test('TC-B2C36-D-007 · En Desktop, el carrusel de una subcategoria N2 permite desplazamiento con controles y Mostrar todos redirige a la PLP N2 (Desktop)', async ({
       page,
       testData,
     }) => {
-      const cp = 'TC-B2C36-D-008';
+      const cp = 'TC-B2C36-D-007';
       test.setTimeout(300000);
       expect(baseDeclarada(testData)).toContain('http');
 
@@ -434,11 +539,11 @@ test.describe('B2C-36 — Product List Page (PLP) N1', () => {
       await n2.capturarEvidencia(cp);
     });
 
-    test('TC-B2C36-D-010 · Hacer clic en una tarjeta del shelf de productos de la PLP N1 carga la PDP del producto seleccionado (Desktop)', async ({
+    test('TC-B2C36-D-008 · Hacer clic en una tarjeta del shelf de productos de la PLP N1 carga la PDP del producto seleccionado (Desktop)', async ({
       page,
       testData,
     }) => {
-      const cp = 'TC-B2C36-D-010';
+      const cp = 'TC-B2C36-D-008';
       test.setTimeout(240000);
       expect(baseDeclarada(testData)).toContain('http');
 
@@ -467,11 +572,11 @@ test.describe('B2C-36 — Product List Page (PLP) N1', () => {
       await pdp.capturarEvidencia(cp);
     });
 
-    test('TC-B2C36-D-011 · Mientras se obtienen los datos, la PLP N1 muestra skeletons por componente que se reemplazan de forma independiente (Desktop)', async ({
+    test('TC-B2C36-D-009 · Mientras se obtienen los datos, la PLP N1 muestra skeletons por componente que se reemplazan de forma independiente (Desktop)', async ({
       page,
       testData,
     }) => {
-      const cp = 'TC-B2C36-D-011';
+      const cp = 'TC-B2C36-D-009';
       test.setTimeout(300000);
       expect(baseDeclarada(testData)).toContain('http');
 
@@ -527,11 +632,11 @@ test.describe('B2C-36 — Product List Page (PLP) N1', () => {
       await plp.capturarEvidencia(cp);
     });
 
-    test('TC-B2C36-D-012 · Un error al cargar los productos del shelf muestra el mensaje de error con la opcion de Reintentar (Desktop)', async ({
+    test('TC-B2C36-D-010 · Un error al cargar los productos del shelf muestra el mensaje de error con la opcion de Reintentar (Desktop)', async ({
       page,
       testData,
     }) => {
-      const cp = 'TC-B2C36-D-012';
+      const cp = 'TC-B2C36-D-010';
       test.setTimeout(300000);
       expect(baseDeclarada(testData)).toContain('http');
 
@@ -551,6 +656,8 @@ test.describe('B2C-36 — Product List Page (PLP) N1', () => {
       );
       await expect(plp.reintentar, 'se ofrece la opción de reintentar').toBeVisible();
       await plp.capturarEvidencia(cp, 2, 'pantalla de error al cargar los productos');
+      // Corrida 2026-11-30: la fila (renumerada) exige además el código PLP-006.
+      await expect.soft(page.getByText(/PLP-006/), 'el mensaje trae el código de error PLP-006').toBeVisible();
 
       // Paso 3 — "Reintentar" vuelve a pedir los productos: con el servicio ya restablecido, la PLP
       // carga. Que el clic reintente de verdad se comprueba contando las peticiones que dispara.
@@ -567,11 +674,11 @@ test.describe('B2C-36 — Product List Page (PLP) N1', () => {
       await plp.capturarEvidencia(cp);
     });
 
-    test('TC-B2C36-D-013 · Un error en un componente secundario (carrusel N2 o pildoras) no bloquea la carga del resto de la PLP N1 (Desktop)', async ({
+    test('TC-B2C36-D-011 · Un error en un componente secundario (carrusel N2 o pildoras) no bloquea la carga del resto de la PLP N1 (Desktop)', async ({
       page,
       testData,
     }) => {
-      const cp = 'TC-B2C36-D-013';
+      const cp = 'TC-B2C36-D-011';
       test.setTimeout(300000);
       expect(baseDeclarada(testData)).toContain('http');
 
@@ -627,8 +734,400 @@ test.describe('B2C-36 — Product List Page (PLP) N1', () => {
       await page.unrouteAll({ behavior: 'ignoreErrors' });
       await plp.capturarEvidencia(cp);
     });
+
+    // --- Corrida 2026-11-30 ------------------------------------------------------------------------
+
+    test('TC-B2C36-D-004 · El titulo y el contador de productos de la categoria N1 se muestran, y el contador no cambia al cambiar de tienda (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C36-D-004';
+      test.setTimeout(360000);
+      const dir1 = req(testData, 'DIRECCION_DESPACHO_001');
+      const dir2 = req(testData, 'DIRECCION_OTRA_TIENDA');
+
+      // Paso 1 — despacho a la primera dirección; la N1 la elige el menú (criterio de la suite).
+      await fijarDespacho(page, dir1);
+      const { modal, categoriasN1 } = await abrirMenuDeCategorias(page);
+      const plp = await entrarAN1(page, modal, categoriasN1[0]);
+      await expect(plp.titulo, 'el título de la categoría N1').toHaveText(categoriasN1[0]);
+      await expect(plp.contador, 'el contador "N productos"').toBeVisible();
+      const antes = await contadorEstable(page, plp);
+      await plp.capturarEvidencia(cp, 1, `${categoriasN1[0]} con despacho a ${dir1}: ${antes} productos`);
+
+      // Pasos 2 y 3 — otra dirección (otra tienda) y el mismo contador.
+      await fijarDespacho(page, dir2);
+      const { modal: m2 } = await abrirMenuDeCategorias(page);
+      const plp2 = await entrarAN1(page, m2, categoriasN1[0]);
+      await new HeaderFull(page).esperarDireccionEnStoreLocator(45000).catch(() => {});
+      const despues = await contadorEstable(page, plp2);
+      test.info().annotations.push({ type: 'contador', description: `${dir1}: ${antes} · ${dir2}: ${despues}` });
+      await plp2.capturarEvidencia(cp, 3, `${categoriasN1[0]} con despacho a ${dir2}: ${despues} productos`);
+      await expect(plp2.titulo, 'el título sigue siendo el de la categoría').toHaveText(categoriasN1[0]);
+      expect(despues, 'el contador muestra el mismo valor tras cambiar de tienda').toBe(antes);
+      await plp2.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C36-D-012 · Los precios y la disponibilidad de los productos corresponden a la tienda asociada al metodo de entrega (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C36-D-012';
+      test.setTimeout(420000);
+      const url = req(testData, 'PLP_URL_SIN_STOCK');
+      const sku = req(testData, 'SKU_SIN_STOCK');
+      const tienda = req(testData, 'TIENDA_SIN_STOCK');
+      const ruta = new URL(url).pathname.slice(1);
+
+      // Paso 1 — sin método de entrega.
+      const sinMetodo = await new PLPCategoriaPage(page, ruta).goto();
+      const general = await sinMetodo.disponibilidadPorSku();
+      await sinMetodo.capturarEvidencia(cp, 1, 'PLP sin metodo de entrega');
+
+      // Paso 2 — despacho: la PLP refleja la tienda asignada a la dirección.
+      await fijarDespacho(page, req(testData, 'DIRECCION_DESPACHO_001'));
+      const plp = new PLPCategoriaPage(page, ruta);
+      const asignada = plp.observarTiendaAsignada();
+      await plp.goto();
+      await plp.header.esperarDireccionEnStoreLocator(45000);
+      await expect.poll(() => !!asignada.inventoryId && !!asignada.authorization, { timeout: 30000, message: 'tienda del despacho' }).toBe(true);
+      const enDespacho = await plp.disponibilidadPorSku();
+      const invDespacho = asignada.inventoryId!;
+      const stockDespacho = await plp.disponibilidadEnInventario(Object.keys(enDespacho), invDespacho, asignada);
+      await plp.capturarEvidencia(cp, 2, `PLP con despacho (${invDespacho})`);
+
+      // Paso 3 — retiro en la tienda declarada, desde la PLP.
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await fijarRetiro(page, await abrirMetodoDeEntrega(page), tienda);
+      await expect.poll(() => asignada.inventoryId, { timeout: 45000, message: `la PLP pasa al inventario de ${tienda}` }).not.toBe(invDespacho);
+      await page.waitForTimeout(3000);
+      const enRetiro = await plp.disponibilidadPorSku();
+      const stockRetiro = await plp.disponibilidadEnInventario(Object.keys(enRetiro), asignada.inventoryId!, asignada);
+      await plp.capturarEvidencia(cp, 3, `PLP con retiro en ${tienda} (${asignada.inventoryId})`);
+
+      // Paso 4 — el producto sin stock.
+      const tarjeta = plp.tarjetasDeLaGrilla.filter({ has: page.locator(`a[href*="${sku}"]`) }).first();
+      exigir(await tarjeta.count(), `{SKU_SIN_STOCK} ${sku} no aparece en {PLP_URL_SIN_STOCK}`);
+      exigir(stockRetiro[sku] === false, `{SKU_SIN_STOCK} ${sku} tiene stock en ${tienda}`);
+      await tarjeta.scrollIntoViewIfNeeded();
+      const textoTarjeta = (await tarjeta.innerText()).replace(/\s+/g, ' ');
+      await plp.capturarEvidencia(cp, 4, `tarjeta de ${sku} sin stock`, { elemento: tarjeta });
+      test.info().annotations.push({
+        type: 'disponibilidad',
+        description: `sin método ${Object.values(general).filter((x) => !x).length}/${Object.keys(general).length} sin stock · despacho ${invDespacho}: ${Object.values(enDespacho).filter((x) => !x).length} · retiro ${asignada.inventoryId}: ${Object.values(enRetiro).filter((x) => !x).length} · tarjeta ${sku}: ${textoTarjeta.slice(0, 160)}`,
+      });
+      expect(Object.keys(enDespacho).filter((s) => enDespacho[s] !== stockDespacho[s]), 'con despacho la PLP refleja el stock de su tienda').toEqual([]);
+      expect(Object.keys(enRetiro).filter((s) => enRetiro[s] !== stockRetiro[s]), `con retiro la PLP refleja el stock de ${tienda}`).toEqual([]);
+      expect(textoTarjeta, 'el producto sin stock se muestra como "No disponible"').toMatch(/no disponible/i);
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C36-D-013 · Una categoria N1 sin subcategorias configurada como PLP Coleccion desde Page Designer se muestra en modo N3 (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C36-D-013';
+      test.setTimeout(240000);
+      const url = req(testData, 'PLP_COLECCION_URL');
+      const nombre = await PLPCategoriaPage.nombreDeCategoria(page, url);
+      exigir(nombre, `{PLP_COLECCION_URL} (${url}) no carga una PLP`);
+      // Paso 2 — navegar a la colección desde el menú.
+      const { modal, categoriasN1 } = await abrirMenuDeCategorias(page);
+      exigir(categoriasN1.includes(nombre), `la colección "${nombre}" no aparece en el menú de categorías`);
+      const plp = await entrarAN1(page, modal, nombre);
+      await plp.recorrerPagina(4, 600);
+      await casoModoN3(page, plp, cp);
+    });
+  });
+
+  // --- Mobile 390x844 (corrida 2026-11-30) ---------------------------------------------------------
+  //
+  // Todas las filas declaran {CATEGORY_N1_URL} (Carnes). Los casos de red (M-003, M-011, M-012)
+  // entran por el menú de categorías: por URL directa la PLP viene por SSR y no hay consulta que
+  // retrasar o romper. Los errores "simulados con apoyo de Desarrollo" se simulan bloqueando la
+  // consulta desde el navegador, igual que en D-010 y D-011.
+  test.describe('Mobile 390x844', () => {
+    test.use(MOBILE);
+
+    test('TC-B2C36-M-003 · Verificar que el error de carga de productos muestra el código PLP-006 y "Reintentar" recupera la PLP N1 (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C36-M-003';
+      test.setTimeout(300000);
+      const url = req(testData, 'CATEGORY_N1_URL');
+      await page.route('**/shopper-search/**/product-search*', (route) =>
+        route.fulfill({ status: 503, contentType: 'application/json', body: '{"detail":"error"}' }),
+      );
+      const plp = await n1DesdeMenuMobile(page, url, false);
+      await expect(plp.errorDeCarga, '"Tuvimos problemas en cargar tus productos"').toBeVisible({ timeout: 60000 });
+      await expect.soft(page.getByText(/PLP-006/), 'con el código de error PLP-006').toBeVisible();
+      await expect(plp.reintentar, '"Reintentar"').toBeVisible();
+      await plp.capturarEvidencia(cp, 2, 'pantalla de error con PLP-006');
+
+      // Pasos 3 a 5 — servicio restablecido y Reintentar.
+      await page.unroute('**/shopper-search/**/product-search*');
+      await plp.reintentar.click();
+      await expect(plp.tarjetas.first(), 'al reintentar, la PLP N1 carga los productos').toBeVisible({ timeout: 90000 });
+      await expect(plp.errorDeCarga, 'el error desaparece').toHaveCount(0);
+      await plp.capturarEvidencia(cp, 5, 'PLP N1 cargada tras Reintentar');
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C36-M-004 · Verificar que la PLP N1 muestra breadcrumb, título con contador, píldoras, carruseles N2 y shelf en orden (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C36-M-004';
+      test.setTimeout(300000);
+      const url = req(testData, 'CATEGORY_N1_URL');
+      const taxonomia = esperarTaxonomia(page, 90000, new URL(url).pathname.split('/').pop());
+      const plp = await n1DesdeMenuMobile(page, url);
+      const subcategorias = await subcategoriasDe(await taxonomia);
+      exigir(subcategorias.length, `{CATEGORY_N1_URL} no tiene subcategorías N2 activas`);
+      await expect(plp.breadcrumb, 'breadcrumb').toBeVisible();
+      await expect(plp.contador.locator('visible=true').first(), 'título con la cantidad de productos').toBeVisible();
+      await expect(plp.pildoraTodo.locator('visible=true').first(), 'píldora "Todas"').toBeVisible();
+      await plp.capturarEvidencia(cp, 2, 'cabecera de la PLP N1');
+      await plp.recorrerPagina();
+      const encabezados = (await plp.encabezadosN2.allInnerTexts()).map((t) => t.trim());
+      test.info().annotations.push({ type: 'secciones', description: `taxonomía: ${subcategorias.join(', ')} · secciones: ${encabezados.join(', ')}` });
+      expect(encabezados, 'un carrusel por cada subcategoría N2').toEqual(subcategorias);
+      for (const n of subcategorias) expect(await plp.tarjetasDe(n).count(), `el carrusel "${n}" trae su shelf`).toBeGreaterThan(0);
+      const orden = await plp.ordenDeComponentes();
+      test.info().annotations.push({ type: 'orden', description: JSON.stringify(orden) });
+      expect(orden.breadcrumb!, 'breadcrumb antes del título').toBeLessThan(orden.titulo!);
+      expect(orden.titulo!, 'título antes de las píldoras').toBeLessThan(orden.pildoras!);
+      expect(orden.pildoras!, 'píldoras antes del primer carrusel N2').toBeLessThan(orden.primeraSeccionN2!);
+      await plp.capturarEvidencia(cp, 3, 'carruseles N2 con su shelf', { fullPage: true });
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C36-M-005 · Verificar que la PLP N1 se carga desde el menú, una URL directa, un banner del Home y un carrusel del Home (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C36-M-005';
+      test.setTimeout(360000);
+      const url = req(testData, 'CATEGORY_N1_URL');
+      const ruta = new URL(url).pathname;
+      const nombre = await PLPCategoriaPage.nombreDeCategoria(page, url);
+
+      // Paso 1 — menú de categorías.
+      const desdeMenu = await n1DesdeMenuMobile(page, url);
+      expect(new URL(page.url()).pathname, 'menú → la PLP N1').toBe(ruta);
+      await desdeMenu.capturarEvidencia(cp, 1, `PLP ${nombre} desde el menu`);
+
+      // Paso 2 — URL directa.
+      const directa = await new PLPCategoriaN1Page(page, ruta.slice(1)).goto();
+      await expect(directa.titulo, 'URL directa → la PLP N1').toHaveText(nombre);
+      await directa.capturarEvidencia(cp, 2, `PLP ${nombre} por URL directa`);
+
+      // Pasos 3 y 4 — banner y carrusel del Home que la fila declara.
+      for (const [paso, tok] of [[3, 'BANNER_HOME_N1'], [4, 'CARRUSEL_HOME_N1']] as const) {
+        const home = await new HomePage(page).goto();
+        const id = await idDeComponenteDelHome(page, req(testData, tok));
+        const destinos = await categoriasDelComponente(page, id);
+        exigir(destinos.includes(ruta), `{${tok}} no enlaza a ${ruta} (enlaza a ${destinos.join(', ')})`);
+        await page.locator(`[id="${id}"]`).scrollIntoViewIfNeeded();
+        await home.capturarEvidencia(cp, paso, `componente {${tok}} del Home`, { elemento: page.locator(`[id="${id}"]`) });
+        await clicEnSlide(page, id, ruta);
+        await page.waitForURL(`**${ruta}`, { timeout: 30000 });
+        const plp = new PLPCategoriaN1Page(page);
+        await expect(plp.titulo, `{${tok}} → la PLP N1 con el mismo título`).toHaveText(nombre, { timeout: 60000 });
+        await plp.capturarEvidencia(cp, paso, `PLP ${nombre} desde {${tok}}`);
+      }
+      await new PLPCategoriaN1Page(page).capturarEvidencia(cp);
+    });
+
+    test('TC-B2C36-M-006 · Verificar que el breadcrumb muestra Inicio > categoría N1, con Inicio clickeable y la categoría actual no (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C36-M-006';
+      test.setTimeout(240000);
+      const url = req(testData, 'CATEGORY_N1_URL');
+      const nombre = await PLPCategoriaPage.nombreDeCategoria(page, url);
+      const plp = await new PLPCategoriaN1Page(page, new URL(url).pathname.slice(1)).goto();
+      const nodos = await plp.nodosDeBreadcrumb();
+      test.info().annotations.push({ type: 'breadcrumb', description: JSON.stringify(nodos) });
+      expect(nodos.length, 'dos nodos: Inicio y la categoría').toBe(2);
+      expect(nodos[0].esIcono, 'el primero es el icono de Inicio').toBe(true);
+      expect(nodos[0].href, 'Inicio enlaza al Home').toBe('/');
+      expect(nodos[1].texto, 'el segundo es el nombre de la N1').toBe(nombre);
+      expect(nodos[1].href, 'la categoría actual no lleva enlace').toBeNull();
+      await plp.capturarEvidencia(cp, 2, 'breadcrumb de la PLP N1', { elemento: plp.breadcrumb });
+      const antes = page.url();
+      await plp.nodoActual.click();
+      await page.waitForTimeout(3000);
+      expect(page.url(), 'tocar el nombre de la categoría no navega').toBe(antes);
+      await plp.capturarEvidencia(cp, 3, 'la categoria actual no responde al toque');
+      await plp.enlaceInicio.click();
+      await page.waitForTimeout(4000);
+      expect(new URL(page.url()).pathname, 'Inicio lleva al Home').toBe('/');
+      await plp.capturarEvidencia(cp, 4, 'Inicio lleva al Home');
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C36-M-008 · Verificar que las píldoras muestran "Todas" seleccionada y las N2 en el orden de BM, y que sin N2 no se muestran (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C36-M-008';
+      test.setTimeout(300000);
+      const url = req(testData, 'CATEGORY_N1_URL');
+      const taxonomia = esperarTaxonomia(page, 90000, new URL(url).pathname.split('/').pop());
+      const plp = await n1DesdeMenuMobile(page, url);
+      const subcategorias = await subcategoriasDe(await taxonomia);
+      exigir(subcategorias.length, '{CATEGORY_N1_URL} no tiene subcategorías N2 activas');
+      const pildoras = await plp.estadoDeLasPildoras();
+      test.info().annotations.push({ type: 'pildoras', description: pildoras.map((p) => `${p.texto}${p.seleccionada ? '*' : ''}`).join(', ') + ` · BM: ${subcategorias.join(', ')}` });
+      expect(pildoras[0].texto, 'la primera es "Todas" (la UI la escribe "Todo")').toMatch(/^tod(o|as)$/i);
+      expect(pildoras[0].seleccionada, '"Todas" seleccionada').toBe(true);
+      expect(pildoras.slice(1).map((p) => p.texto), 'las N2 en el orden de Business Manager').toEqual(subcategorias);
+      await plp.capturarEvidencia(cp, 2, 'pildoras de la N1', { elemento: plp.filaDePildoras });
+
+      // Pasos 3 y 4 — la N1 sin subcategorías.
+      const sinN2 = await new PLPCategoriaN1Page(page, new URL(req(testData, 'CATEGORY_N1_SIN_N2')).pathname.slice(1)).goto();
+      await page.waitForTimeout(2000);
+      await sinN2.capturarEvidencia(cp, 4, 'N1 sin subcategorias');
+      expect(await sinN2.filaDePildoras.count(), 'sin N2 no se muestra la fila de píldoras').toBe(0);
+      expect(await sinN2.tarjetas.count(), 'se ve directamente el grid de productos').toBeGreaterThan(0);
+      await sinN2.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C36-M-009 · Verificar que tocar una píldora N2 navega a la PLP N2 con URL, título, contador y breadcrumb correctos (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C36-M-009';
+      test.setTimeout(300000);
+      const url = req(testData, 'CATEGORY_N1_URL');
+      const n1 = await PLPCategoriaPage.nombreDeCategoria(page, url);
+      const plp = await new PLPCategoriaN1Page(page, new URL(url).pathname.slice(1)).goto();
+      const pildora = plp.pildorasN2.locator('visible=true').first();
+      exigir(await pildora.count(), '{CATEGORY_N1_URL} no muestra píldoras N2');
+      const nombreN2 = (await pildora.innerText()).trim();
+      const destino = await pildora.getAttribute('href');
+      await plp.capturarEvidencia(cp, 1, `pildora ${nombreN2}`, { elemento: plp.filaDePildoras });
+      await pildora.click();
+      const n2 = new PLPCategoriaN1Page(page);
+      await expect(n2.titulo, 'la PLP N2 con su título').toHaveText(nombreN2, { timeout: 60000 });
+      expect(new URL(page.url()).pathname, 'la URL corresponde a la N2').toBe(destino);
+      expect(await n2.productosDeclarados(), 'el contador de la N2').not.toBeNull();
+      const textos = (await n2.nodosDeBreadcrumb()).map((n) => n.texto).filter(Boolean);
+      expect(textos, 'breadcrumb Inicio > N1 > N2').toEqual([n1, nombreN2]);
+      expect(page.url(), 'sin filtros arrastrados en la URL').not.toMatch(/refine|[?&]sort=/);
+      const modalFiltros = page.locator('[role="dialog"]').filter({ hasText: /selecciona tus filtros/i });
+      await page.locator('button[aria-label="Abrir filtros"]').locator('visible=true').first().click();
+      await expect(modalFiltros, 'el panel de filtros se abre').toBeVisible({ timeout: 30000 });
+      expect(await modalFiltros.locator('input:checked').count(), 'el panel de filtros sin filtros aplicados').toBe(0);
+      await n2.capturarEvidencia(cp, 4, 'PLP N2 con el panel de filtros sin filtros');
+      await n2.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C36-M-010 · Verificar que tocar un producto del shelf abre su PDP (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C36-M-010';
+      test.setTimeout(240000);
+      const url = req(testData, 'CATEGORY_N1_URL');
+      const plp = await new PLPCategoriaN1Page(page, new URL(url).pathname.slice(1)).goto();
+      await expect(plp.tarjetas.first(), 'el shelf trae productos').toBeVisible({ timeout: 60000 });
+      await plp.capturarEvidencia(cp, 2, 'primer carrusel N2 de la PLP N1');
+      const { nombre, pdp } = await plp.abrirPrimerProducto();
+      const producto = nombre.includes(' | ') ? nombre.split(' | ')[1].trim() : nombre;
+      test.info().annotations.push({ type: 'producto', description: nombre });
+      await expect(pdp.core, 'se abre la PDP').toBeVisible({ timeout: 60000 });
+      await expect(pdp.nombreDelProducto, 'la PDP es la del producto tocado').toHaveText(producto.replace(/…$/, '').trim() === producto ? producto : new RegExp(`^${producto.replace(/…$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+      await pdp.capturarEvidencia(cp, 3, 'PDP del producto tocado');
+      await pdp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C36-M-011 · Verificar que mientras carga la PLP N1 se muestran skeletons por componente que se reemplazan de forma independiente (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C36-M-011';
+      test.setTimeout(300000);
+      const url = req(testData, 'CATEGORY_N1_URL');
+      await page.route('**/shopper-products/**', async (route) => { await new Promise((r) => setTimeout(r, 4000)); return route.fallback(); });
+      await page.route('**/product-search*', async (route) => { await new Promise((r) => setTimeout(r, 14000)); return route.fallback(); });
+      const plp = await n1DesdeMenuMobile(page, url, false);
+      await expect(plp.skeletons.first(), 'skeletons mientras carga').toBeVisible({ timeout: 30000 });
+      const cuantos = await plp.skeletons.count();
+      test.info().annotations.push({ type: 'skeletons', description: `${cuantos}` });
+      expect(cuantos, 'skeletons por componente, no un solo bloque').toBeGreaterThan(5);
+      await plp.capturarEvidencia(cp, 2, 'skeletons de carga');
+      await expect(plp.titulo, 'el título se pinta sin esperar a los productos').toBeVisible({ timeout: 60000 });
+      await expect(plp.pildoraTodo.locator('visible=true').first(), 'las píldoras se pintan sin esperar a los productos').toBeVisible({ timeout: 60000 });
+      expect(await plp.tarjetas.count(), 'el shelf aún no tiene productos: no bloqueó al resto').toBe(0);
+      await plp.capturarEvidencia(cp, 2, 'estructura pintada con el shelf pendiente');
+      await expect(plp.tarjetas.first(), 'el shelf se rellena al llegar sus datos').toBeVisible({ timeout: 60000 });
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await plp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C36-M-012 · Verificar que el error de un componente secundario no impide cargar ni usar el resto de la PLP N1 (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C36-M-012';
+      test.setTimeout(360000);
+      const url = req(testData, 'CATEGORY_N1_URL');
+      const slugN1 = new URL(url).pathname.split('/').pop()!;
+      // Se rompe la PRIMERA consulta de una N2 que salga del navegador, sin visitar antes la PLP:
+      // una visita previa deja los carruseles en caché y la segunda no pediría nada que romper.
+      let slugRoto: string | null = null;
+      await page.route('**/product-search*', (route) => {
+        const cgid = decodeURIComponent(route.request().url()).match(/cgid=([^&]+)/)?.[1];
+        if (cgid && cgid.startsWith(`${slugN1}_`) && (!slugRoto || slugRoto === cgid)) {
+          slugRoto = cgid;
+          return route.fulfill({ status: 503, contentType: 'application/json', body: '{}' });
+        }
+        return route.fallback();
+      });
+      const taxonomia = esperarTaxonomia(page, 90000, slugN1);
+      const plp = await n1DesdeMenuMobile(page, url);
+      const subcategorias = await subcategoriasDe(await taxonomia);
+      exigir(subcategorias.length > 1, '{CATEGORY_N1_URL} necesita más de una subcategoría N2');
+      await plp.recorrerPagina();
+      exigir(slugRoto, 'el navegador no pidió el carrusel de ninguna N2: no se puede simular su fallo');
+      const roto = (await plp.pildoraDe(slugRoto!).first().innerText()).trim();
+      const encabezados = (await plp.encabezadosN2.allInnerTexts()).map((t) => t.trim());
+      test.info().annotations.push({ type: 'secciones', description: `roto: ${roto} · visibles: ${encabezados.join(', ')}` });
+      await plp.capturarEvidencia(cp, 3, `PLP sin el carrusel de ${roto}`, { fullPage: true });
+      expect(encabezados, `el carrusel "${roto}" no se muestra`).not.toContain(roto);
+      await expect(plp.breadcrumb, 'breadcrumb normal').toBeVisible();
+      await expect(plp.titulo, 'título normal').toBeVisible();
+      await expect(plp.pildoraTodo.locator('visible=true').first(), 'píldoras normales').toBeVisible();
+      expect(await plp.tarjetas.count(), 'los demás shelves cargan').toBeGreaterThan(0);
+      await expect(plp.errorDeCarga, 'sin pantalla de error de la página').toHaveCount(0);
+
+      // Paso 4 — tocar la primera píldora N2 navega a su PLP.
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const pildora = plp.pildorasN2.locator('visible=true').first();
+      const destino = await pildora.getAttribute('href');
+      await pildora.click();
+      await page.waitForURL(`**${destino}`, { timeout: 30000 });
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await new PLPCategoriaN1Page(page).capturarEvidencia(cp, 4, 'la pildora navega a la PLP N2');
+      await new PLPCategoriaN1Page(page).capturarEvidencia(cp);
+    });
+
+    test('TC-B2C36-M-014 · Verificar que una PLP Colección configurada en Page Designer se muestra en modo N3 (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C36-M-014';
+      test.setTimeout(240000);
+      const url = req(testData, 'PLP_COLECCION_URL');
+      const plp = await n1DesdeMenuMobile(page, url);
+      await plp.recorrerPagina(4, 600);
+      await casoModoN3(page, plp, cp);
+    });
   });
 });
+
+/** Una PLP en modo N3: grilla con filtros y ordenamiento, sin píldoras ni carruseles N2. */
+async function casoModoN3(page: Page, plp: PLPCategoriaN1Page, cp: string): Promise<void> {
+  await plp.capturarEvidencia(cp, 3, 'estructura de la PLP Coleccion', { fullPage: true });
+  const estado = {
+    pildoras: await plp.pildoraTodo.locator('visible=true').count(),
+    carruseles: await plp.encabezadosN2.count(),
+    tarjetas: await plp.tarjetas.count(),
+    filtros: await page.locator('button[aria-label="Abrir filtros"]').locator('visible=true').count(),
+    orden: await page.locator('button[aria-label^="Ordenar"]').locator('visible=true').count(),
+  };
+  // En Mobile el orden no tiene botón propio: vive dentro del panel de filtros ("Ordena tus
+  // productos"), igual que en cualquier PLP N2 (comprobado en /category/carnes_cerdo).
+  if (!estado.orden && (page.viewportSize()?.width ?? 1440) < 768 && estado.filtros) {
+    await page.locator('button[aria-label="Abrir filtros"]').locator('visible=true').first().click();
+    const panel = page.locator('[role="dialog"]').last();
+    await panel.waitFor({ state: 'visible', timeout: 15000 });
+    estado.orden = await panel.getByText(/ordena tus productos/i).count();
+    await plp.capturarEvidencia(cp, 3, 'panel de filtros con el ordenamiento');
+    await page.keyboard.press('Escape');
+  }
+  test.info().annotations.push({ type: 'modo N3', description: JSON.stringify(estado) });
+  expect(estado.tarjetas, 'grilla de productos').toBeGreaterThan(0);
+  expect(estado.pildoras, 'sin píldoras').toBe(0);
+  expect(estado.carruseles, 'sin carruseles N2').toBe(0);
+  expect(estado.filtros, 'con filtros').toBeGreaterThan(0);
+  expect(estado.orden, 'con ordenamiento').toBeGreaterThan(0);
+  await plp.capturarEvidencia(cp);
+}
 
 /**
  * La primera subcategoría cuyo carrusel tiene controles de desplazamiento.
