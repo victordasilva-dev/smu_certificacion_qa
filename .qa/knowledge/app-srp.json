@@ -1,0 +1,24 @@
+{
+ "flow": "app-srp",
+ "last_updated": "2026-12-01T22:00:00Z",
+ "version": 1,
+ "description": "SRP de la app nativa (Android, build v1.0.1, invitado): búsqueda desde el tab Buscar, sugerencias, chips, filtros, scroll infinito, disponibilidad por método de entrega y pantallas de estado (B2C-18 APP).",
+ "selectors": {
+  "campo": "testID product-search",
+  "encabezado": "testID product-results-ready-<termino> ('Resultado para “<t>”') + texto ' N productos'",
+  "grilla": "list testID product-results; tarjeta product-<sku>; Agregar product-add-<sku>",
+  "chips": "button 'Filtrar por <Categoria>' ('Mostrar todos los resultados' = Todos)",
+  "filtros": "button 'Abrir filtros y ordenamiento' -> modal 'Selecciona tus filtros' con 'Ordena tus productos'"
+ },
+ "observations": [
+  "Las sugerencias (escribir sin Enter) muestran chips de categorías sugeridas y un adelanto 'Resultado para … 6 productos' con 2 productos; NO hay 'Ver todos los productos' (B2C-1655).",
+  "Los chips de la SRP filtran la misma SRP (54->53), no abren la PLP (B2C-1656).",
+  "Página de 50 (limit=50). El indicador de carga es un ícono giratorio fuera del árbol de accesibilidad; para verlo: adb emu network speed gsm + delay umts con wifi apagado. Las imágenes del shelf tampoco están en el árbol: verificar por píxeles.",
+  "Una tarjeta cortada por la TabBar no expone su product-add: leer disponibilidad solo de tarjetas enteras.",
+  "Con despacho a Vilanova 122 los 54 productos de 'leche' siguen con Agregar (igual que sin dirección); la web marca 8 no disponibles (B2C-1657).",
+  "Invitado: confirmar una tienda en 'Retiro en tienda' abre '¡Hola, inicia sesión o regístrate!'. La SRP no tiene selector de método de entrega.",
+  "Sin resultados: solo texto 'Sin resultados para \"<t>\"'. Sin conexión: texto técnico 'Sin respuesta en 30000 ms: <URL API>' + 'Reintentar' (B2C-1658).",
+  "El emulador pierde teclas al hacer fill ('lech'): confirmar el valor del campo antes de Enter. Tras borrar datos la app puede volver al splash o abrir sola 'Elige tu método de entrega'.",
+  "Corridas largas (recorrer 54 productos ida y vuelta) cierran el WebSocket del driver: limitar a ~30 tarjetas; cold boot del emulador si se repite."
+ ]
+}

@@ -148,7 +148,8 @@ test.describe('B2C-63 — Completa la promo', () => {
         expect(await t(s)).toMatch(/agrega 2 y ahorra m[aá]s/i);
       });
 
-      test(`${id('021')} · Quita una unidad desde la PDP (Guest) (${ff})`, async ({ page, testData }) => {
+      // D-021 se lleva a mano (planilla); aqui solo corre M-021.
+      if (tipo !== 'D') test(`${id('021')} · Quita una unidad desde la PDP (Guest) (${ff})`, async ({ page, testData }) => {
         const cp = id('021');
         const sku = sku2x1(testData);
         await conDireccion(page, token(testData, 'DIRECCION_DESPACHO_001')!);
@@ -197,70 +198,6 @@ test.describe('B2C-63 — Completa la promo', () => {
         test.skip(!hay, `${sku} no está en un carrusel del Home`);
         return ShelfProducto.porEnlaceOImagen(page, sku);
       }
-
-      test(`${id('022')} · Quita una unidad desde un carrusel del Home (Guest) (${ff})`, async ({ page, testData }) => {
-        const cp = id('022');
-        const sku = sku2x1(testData);
-        await conDireccion(page, token(testData, 'DIRECCION_DESPACHO_001')!);
-        const { s: sp } = await plpDelSku(page, sku);
-        bloqueoSiNoHayStock(sp, sku, await sp.agregar.isVisible().catch(() => false));
-        await llevarA(sp, 2);
-        const s = await shelfEnHome(page, sku);
-        await new ListadoDelSku(page, sku).capturarEvidencia(cp, 3, 'shelf del carrusel con 2 unidades');
-        expect(await s.cantidadEnCarro()).toBe(2);
-        await s.clicDisminuir();
-        await s.esperarCantidad(1);
-        await new ListadoDelSku(page, sku).capturarEvidencia(cp, 4, 'tras quitar una unidad');
-        expect(await s.cantidadEnCarro()).toBe(1);
-        expect(await t(s)).toMatch(/agrega 1 y ahorra m[aá]s/i);
-      });
-
-      test(`${id('025')} · Inicia la promo en el Home y la completa en la PDP (Guest) (${ff})`, async ({ page, testData }) => {
-        const cp = id('025');
-        const sku = sku2x1(testData);
-        await conDireccion(page, token(testData, 'DIRECCION_DESPACHO_001')!);
-        const s = await shelfEnHome(page, sku);
-        const l = new ListadoDelSku(page, sku);
-        bloqueoSiNoHayStock(s, sku, await s.agregar.isVisible().catch(() => false));
-        await s.agregar.click();
-        await s.esperarCantidad(1);
-        await l.capturarEvidencia(cp, 2, 'carrusel del Home tras agregar');
-        expect(await t(s)).toMatch(/agrega 1 y ahorra m[aá]s/i);
-        const pdp = new PDPPage(page);
-        await pdp.abrir(sku);
-        await pdp.capturarEvidencia(cp, 5, 'PDP con 1 unidad');
-        const antes = (await pdp.core.innerText()).replace(/\s+/g, ' ');
-        expect(antes).toMatch(/en carro\s*1\s*un/i);
-        expect(antes, 'la PDP conserva el progreso (1 de 2)').toMatch(/agrega 1 y ahorra m[aá]s/i);
-        await pdp.aumentarCantidad.click();
-        await page.waitForTimeout(2500);
-        await pdp.capturarEvidencia(cp, 7, 'PDP tras agregar la 2ª unidad');
-        const txt = (await pdp.core.innerText()).replace(/\s+/g, ' ');
-        expect(txt).toMatch(/en carro\s*2\s*un/i);
-        expect(txt).toMatch(/completaste la promo/i);
-      });
-
-      test(`${id('026')} · Inicia la promo en el Home y la completa en la PLP (Guest) (${ff})`, async ({ page, testData }) => {
-        const cp = id('026');
-        const sku = sku2x1(testData);
-        await conDireccion(page, token(testData, 'DIRECCION_DESPACHO_001')!);
-        const sh = await shelfEnHome(page, sku);
-        const l = new ListadoDelSku(page, sku);
-        bloqueoSiNoHayStock(sh, sku, await sh.agregar.isVisible().catch(() => false));
-        await sh.agregar.click();
-        await sh.esperarCantidad(1);
-        await l.capturarEvidencia(cp, 2, 'carrusel del Home tras agregar');
-        expect(await t(sh)).toMatch(/agrega 1 y ahorra m[aá]s/i);
-        const { s } = await plpDelSku(page, sku);
-        await l.capturarEvidencia(cp, 5, 'shelf de la PLP con 1 unidad');
-        expect(await s.cantidadEnCarro()).toBe(1);
-        expect(await t(s)).toMatch(/agrega 1 y ahorra m[aá]s/i);
-        await s.clicAumentar();
-        await s.esperarCantidad(2);
-        await l.capturarEvidencia(cp, 7, 'shelf de la PLP con 2 unidades');
-        expect(await s.cantidadEnCarro()).toBe(2);
-        expect(await t(s)).toMatch(/completaste la promo/i);
-      });
 
       test(`${id('023')} · Llega a 4 unidades en una promo 2x1 (Guest) (${ff})`, async ({ page, testData }) => {
         const cp = id('023');

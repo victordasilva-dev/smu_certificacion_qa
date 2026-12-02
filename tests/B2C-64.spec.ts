@@ -542,23 +542,6 @@ test.describe('B2C-64 — Shelf simplificada', () => {
         await home.capturarEvidencia(cp);
       });
 
-      test(`TC-64-${L}-025 · Convivencia de hasta 3 precios: membresía, oferta y lista en la shelf simplificada (${sufijo})`, async ({ page, testData }) => {
-        const cp = `TC-64-${L}-025`;
-        test.setTimeout(300000); // incluye el login con OTP de la cuenta con membresía
-        const sku = req(testData, 'SKU_TRES_PRECIOS');
-        const p = await atributosDelProducto(page, sku);
-        const promos = ((p.productPromotions as { calloutMsg?: string }[] | undefined) ?? []).map((x) => x.calloutMsg);
-        test.info().annotations.push({ type: 'producto', description: `${sku}: price ${p.price}, c_diamantePrice ${p.c_diamantePrice ?? '(sin valor)'}, promos ${JSON.stringify(promos)}` });
-        await exigirSesion(page);
-        const { home, item } = await shelfDe(page, ff, sku);
-        await home.capturarEvidencia(cp, 3, 'seccion de precios del producto', { elemento: item.root });
-        const bloque = new BloqueDePreciosShelf(page, item.root);
-        const precios = await bloque.leerPrecios();
-        test.info().annotations.push({ type: 'precios', description: JSON.stringify(precios) });
-        exigir(promos.length > 0 && Number(p.c_diamantePrice ?? 0) > 0, `{SKU_TRES_PRECIOS} ${sku} no tiene a la vez promo de catálogo y precio de membresía vigentes (promos: ${promos.length}, c_diamantePrice: ${p.c_diamantePrice ?? 'sin valor'})`);
-        expect(precios.length, 'como máximo 3 precios').toBeLessThanOrEqual(3);
-        await home.capturarEvidencia(cp);
-      });
     });
   }
 

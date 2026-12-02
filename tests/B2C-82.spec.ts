@@ -1,8 +1,12 @@
 import { Page } from '@playwright/test';
-import { test, expect } from './support/fixtures';
+import { test, expect, token } from './support/fixtures';
 import { DESKTOP, MOBILE } from './support/viewports';
+import { exigir } from './support/precondicion';
+import type { LoadedTestData } from './support/testData';
 import { HomePage } from './pages/HomePage';
 import { SliderBannersTitulo } from './pages/SliderBannersTitulo';
+import { CarruselBanners } from './pages/CarruselBanners';
+import { PaginaPageDesigner, CarruselPD } from './pages/PaginaPageDesigner';
 
 /**
  * B2C-82 — Slider de Banners con Título (variante **T7**).
@@ -70,63 +74,6 @@ async function abrirSlider(page: Page) {
 test.describe('B2C-82 — Slider de Banners con Título (T7)', () => {
   test.describe('Desktop 1440x900', () => {
     test.use(DESKTOP);
-
-    test('TC-B2C82-D-001 · Presentacion en Desktop: 5-6 banners con titulo debajo de cada imagen (Desktop)', async ({
-      page,
-    }) => {
-      test.skip(true, T7_NO_CONFIGURADA);
-      const cp = 'TC-B2C82-D-001';
-      test.setTimeout(240000);
-
-      // Paso 1 y 2 — el componente en pantalla, con su encabezado y su slider.
-      const { home, slider } = await abrirSlider(page);
-      await home.capturarEvidencia(cp, 1, 'slider de banners con titulo en el Home', {
-        elemento: slider.contenedor,
-      });
-
-      const cabecera = await slider.encabezado();
-      await home.capturarEvidencia(cp, 2, 'encabezado del componente', {
-        elemento: slider.contenedor,
-      });
-
-      expect(cabecera.pretitulo, 'el componente muestra su pretítulo').not.toBe('');
-      expect(cabecera.textoSeccion, 'el componente muestra su texto').not.toBe('');
-      expect(cabecera.mostrarTodoTexto, 'el componente muestra el enlace "Mostrar todo"').toMatch(
-        /mostrar todo|ver todos?/i,
-      );
-      expect(
-        cabecera.mostrarTodoAlaDerecha,
-        'el enlace "Mostrar todo" queda alineado a la derecha del encabezado',
-      ).toBe(true);
-
-      // Cada item lleva su título como texto real debajo de la imagen: es el rasgo propio de T7.
-      const items = await slider.items();
-      expect(items.length, 'el slider trae items').toBeGreaterThan(0);
-      for (const item of items) {
-        expect(item.titulo, `el item "${item.alt}" muestra su título`).not.toBe('');
-        expect(
-          item.tituloDebajoPx,
-          `el título de "${item.alt}" va debajo de su imagen`,
-        ).toBeGreaterThan(0);
-      }
-
-      // Cuántos items se ven a la vez. Se mide también la capacidad del carril para que la
-      // conclusión no dependa de cuántos items tenga configurados este ambiente.
-      const cap = await slider.capacidad();
-      const anchoItem = items[0].anchoImagen;
-      const caben = Math.floor(cap.anchoCarril / anchoItem);
-      const visibles = items.filter((i) => i.entero).length;
-      const asoman = items.filter((i) => i.asoma).length;
-      expect(
-        visibles,
-        `se ven ${visibles} items enteros y ${asoman} asomando, de los ${items.length} ` +
-          `configurados; en un carril de ${cap.anchoCarril}px con items de ${anchoItem}px caben ` +
-          `como mucho ${caben}, así que ni con más items configurados llegaría a 5`,
-      ).toBeGreaterThanOrEqual(5);
-      expect(visibles, 'el slider muestra entre 5 y 6 items visibles').toBeLessThanOrEqual(6);
-
-      await home.capturarEvidencia(cp);
-    });
 
     test('TC-B2C82-D-003 · Clic en la imagen o el titulo de un banner redirige a la URL configurada (Desktop)', async ({
       page,
@@ -247,50 +194,6 @@ test.describe('B2C-82 — Slider de Banners con Título (T7)', () => {
   test.describe('Mobile 390x844', () => {
     test.use(MOBILE);
 
-    test('TC-B2C82-M-001 · Presentacion en Mobile: 2 banners + parcial con titulo debajo de cada imagen (Mobile)', async ({
-      page,
-    }) => {
-      test.skip(true, T7_NO_CONFIGURADA);
-      const cp = 'TC-B2C82-M-001';
-      test.setTimeout(240000);
-
-      // Paso 1 y 2 — el componente en pantalla, con su encabezado y su slider.
-      const { home, slider } = await abrirSlider(page);
-      await home.capturarEvidencia(cp, 1, 'slider de banners con titulo en Mobile', {
-        elemento: slider.contenedor,
-      });
-
-      const cabecera = await slider.encabezado();
-      expect(cabecera.pretitulo, 'el componente muestra su pretítulo').not.toBe('');
-      expect(cabecera.textoSeccion, 'el componente muestra su texto').not.toBe('');
-      await home.capturarEvidencia(cp, 2, 'encabezado y primeros banners', {
-        elemento: slider.contenedor,
-      });
-
-      // Cada item lleva su título debajo de la imagen, igual que en Desktop.
-      const items = await slider.items();
-      for (const item of items) {
-        expect(item.titulo, `el item "${item.alt}" muestra su título`).not.toBe('');
-        expect(
-          item.tituloDebajoPx,
-          `el título de "${item.alt}" va debajo de su imagen`,
-        ).toBeGreaterThan(0);
-      }
-
-      // "2 items visibles + parcial": dos enteros y un tercero asomando.
-      const cap = await slider.capacidad();
-      const enteros = items.filter((i) => i.entero).length;
-      const asoman = items.filter((i) => i.asoma).length;
-      expect(
-        enteros,
-        `se ven ${enteros} items enteros y ${asoman} asomando, en un carril de ` +
-          `${cap.anchoCarril}px con items de ${items[0].anchoImagen}px`,
-      ).toBe(2);
-      expect(asoman, 'además de los 2 enteros, un tercer item asoma parcialmente').toBe(3);
-
-      await home.capturarEvidencia(cp);
-    });
-
     test('TC-B2C82-M-002 · Deslizamiento tactil del slider en Mobile (Mobile)', async ({
       page,
     }) => {
@@ -337,6 +240,171 @@ test.describe('B2C-82 — Slider de Banners con Título (T7)', () => {
       ).not.toBe(visiblesAntes);
 
       await home.capturarEvidencia(cp);
+    });
+  });
+});
+
+/**
+ * T7 en la página de prueba de Page Designer (`{URL_CARRUSEL_QA}`): el Home de DEV no tiene la
+ * variante, así que QA la arma en `qa-bomba-v3` con el estado que pide cada caso. El caso elige el
+ * Carrusel Banner por su configuración publicada (#mobify-data) y corta con
+ * PRECONDICION_NO_DISPONIBLE si la página no lo tiene.
+ */
+async function abrirT7EnPaginaPD(
+  page: Page,
+  testData: LoadedTestData,
+  criterio: (c: CarruselPD) => boolean,
+  queFalta: string,
+) {
+  const url = token(testData, 'URL_CARRUSEL_QA');
+  exigir(url, 'el token {URL_CARRUSEL_QA} no tiene valor en el Excel de data');
+  const pag = new PaginaPageDesigner(page);
+  await pag.gotoUrl(url);
+  await pag.recorrerCompleto();
+  const cfg = (await pag.carruseles()).find((c) => c.variante === 't7' && criterio(c));
+  exigir(cfg, queFalta);
+  const carrusel = pag.carrusel(cfg.id);
+  await carrusel.enfocar();
+  return { pag, cfg, carrusel };
+}
+
+/** Clic en el item `i`; devuelve el pathname al que llevó. */
+async function clicEnItem(page: Page, carrusel: CarruselBanners, i: number): Promise<string> {
+  await carrusel.slides.nth(i).locator('a').first().click();
+  await page.waitForLoadState('domcontentloaded');
+  await page.waitForTimeout(2500);
+  return new URL(page.url()).pathname;
+}
+
+test.describe('B2C-82 — T7 en la página de prueba de Page Designer', () => {
+  test.describe('Desktop 1440x900', () => {
+    test.use(DESKTOP);
+
+    test('TC-B2C82-D-009 · Clic en Mostrar todo redirige a la URL configurada (Desktop)', async ({ page, testData }) => {
+      const cp = 'TC-B2C82-D-009';
+      test.setTimeout(240000);
+
+      // Paso 1 — el componente T7 con "Mostrar todo" configurado.
+      const { pag, cfg, carrusel } = await abrirT7EnPaginaPD(page, testData, (c) => Boolean(c.showAllUrl),
+        'la página no tiene un slider T7 con el enlace Mostrar todo configurado');
+      const esperado = new URL(cfg.showAllUrl, page.url()).pathname;
+      const enlace = carrusel.contenedor.getByRole('link', { name: /mostrar todo/i }).first();
+      await expect(enlace, 'el componente muestra el enlace Mostrar todo').toBeVisible();
+      await pag.capturarEvidencia(cp, 1, 'slider T7 con Mostrar todo', { elemento: carrusel.contenedor });
+
+      // Paso 2 — clic en Mostrar todo.
+      await enlace.click();
+      await page.waitForLoadState('domcontentloaded');
+      await page.waitForTimeout(2500);
+      await pag.capturarEvidencia(cp, 2, 'destino tras pulsar Mostrar todo');
+
+      // Paso 3 — redirige a la URL configurada.
+      expect(new URL(page.url()).pathname, `Mostrar todo lleva a su URL configurada (${esperado})`).toBe(esperado);
+      await pag.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C82-D-010 · Slider con exactamente 2 banners (minimo permitido) se renderiza con ambos (Desktop)', async ({ page, testData }) => {
+      const cp = 'TC-B2C82-D-010';
+      test.setTimeout(240000);
+
+      // Paso 1 — el componente T7 con 2 items.
+      const { pag, cfg, carrusel } = await abrirT7EnPaginaPD(page, testData, (c) => c.banners.length === 2,
+        'la página no tiene un slider T7 con exactamente 2 items');
+      await pag.capturarEvidencia(cp, 1, 'slider T7 con 2 items', { elemento: carrusel.contenedor });
+
+      // Paso 2 — los 2 items, cada uno con su imagen y su título.
+      await expect(carrusel.slides, 'el slider renderiza los 2 items').toHaveCount(2);
+      for (let i = 0; i < 2; i++) {
+        const slide = carrusel.slides.nth(i);
+        const img = slide.locator('img').first();
+        await expect(img, `el item ${i + 1} muestra su imagen`).toBeVisible();
+        expect(await img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0), `la imagen del item ${i + 1} carga`).toBe(true);
+        await expect(slide.getByText(cfg.banners[i].titulo, { exact: true }), `el item ${i + 1} muestra su título "${cfg.banners[i].titulo}"`).toBeVisible();
+      }
+      await pag.capturarEvidencia(cp, 2, 'los 2 items con imagen y titulo', { elemento: carrusel.contenedor });
+
+      // Paso 3 — cada item redirige a su URL.
+      for (let i = 0; i < 2; i++) {
+        const esperado = new URL(cfg.banners[i].ctaUrl).pathname;
+        const destino = await clicEnItem(page, carrusel, i);
+        await pag.capturarEvidencia(cp, 3, `destino del item ${i + 1}`);
+        expect(destino, `el item ${i + 1} redirige a su URL configurada (${esperado})`).toBe(esperado);
+        if (i === 0) {
+          await page.goBack({ waitUntil: 'domcontentloaded' });
+          await pag.recorrerCompleto();
+          await carrusel.enfocar();
+        }
+      }
+      await pag.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C82-D-011 · Slider con 10 banners (maximo permitido) los muestra todos y permite navegar hasta el ultimo (Desktop)', async ({ page, testData }) => {
+      const cp = 'TC-B2C82-D-011';
+      test.setTimeout(240000);
+
+      // Paso 1 — el componente T7 con 10 items y controles.
+      const { pag, cfg, carrusel } = await abrirT7EnPaginaPD(page, testData, (c) => c.banners.length === 10 && c.showArrows,
+        'la página no tiene un slider T7 con exactamente 10 items y controles de navegación');
+      await pag.capturarEvidencia(cp, 1, 'slider T7 con 10 items, inicio', { elemento: carrusel.contenedor });
+
+      // Paso 2 — avanzar con los controles hasta el final.
+      await expect(carrusel.botonSiguiente, 'el slider trae control de avance').toBeVisible();
+      for (let k = 0; k < 15; k++) {
+        const ultimo = (await carrusel.banners())[9];
+        if (ultimo && ultimo.visible >= 0.9) break;
+        if (!(await carrusel.botonSiguiente.isEnabled().catch(() => false))) break;
+        await carrusel.avanzarConControl();
+      }
+      await pag.capturarEvidencia(cp, 2, 'slider al final de la navegacion', { elemento: carrusel.contenedor });
+
+      // Paso 3 — se muestran los 10 items y la navegación llegó al décimo.
+      const banners = await carrusel.banners();
+      expect(banners.length, 'el slider muestra los 10 items configurados').toBe(10);
+      expect(banners[9].visible, 'la navegación llega hasta el item 10').toBeGreaterThanOrEqual(0.9);
+      await expect(carrusel.slides.nth(9).getByText(cfg.banners[9].titulo, { exact: true }), 'el item 10 se ve con su título').toBeVisible();
+
+      // Paso 4 — clic en el item 10.
+      const esperado = new URL(cfg.banners[9].ctaUrl).pathname;
+      const destino = await clicEnItem(page, carrusel, 9);
+      await pag.capturarEvidencia(cp, 4, 'destino del item 10');
+      expect(destino, `el item 10 redirige a su URL configurada (${esperado})`).toBe(esperado);
+      await pag.capturarEvidencia(cp);
+    });
+  });
+
+  test.describe('Mobile 390x844', () => {
+    test.use(MOBILE);
+
+    test('TC-B2C82-M-003 · Item sin imagen Mobile usa la imagen Desktop en Mobile (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C82-M-003';
+      test.setTimeout(240000);
+
+      // Paso 1 — el slider T7 en Mobile con un item sin imagen Mobile.
+      const criterio = (b: { tieneImagen: boolean; tieneImagenMobile: boolean; titulo: string }) =>
+        b.tieneImagen && !b.tieneImagenMobile && b.titulo.length > 0;
+      const { pag, cfg, carrusel } = await abrirT7EnPaginaPD(page, testData, (c) => c.banners.some(criterio),
+        'la página no tiene un slider T7 con un item sin imagen Mobile');
+      const i = cfg.banners.findIndex(criterio);
+      await pag.capturarEvidencia(cp, 1, 'slider T7 en Mobile', { elemento: carrusel.contenedor });
+
+      // Paso 2 — el item muestra la imagen Desktop, con su título debajo y sin huecos.
+      const slide = carrusel.slides.nth(i);
+      await expect(slide.locator('img').first(), 'el item muestra una imagen').toBeVisible();
+      await expect(slide.getByText(cfg.banners[i].titulo, { exact: true }), 'el item muestra su título').toBeVisible();
+      const geo = await slide.evaluate((s, t) => {
+        const im = s.querySelector('img') as HTMLImageElement;
+        const p = [...s.querySelectorAll('*')].find((e) => e.children.length === 0 && e.textContent?.trim() === t) as HTMLElement;
+        const ri = im.getBoundingClientRect();
+        const rp = p.getBoundingClientRect();
+        return { cargada: im.complete && im.naturalWidth > 0, altoImg: Math.round(ri.height), imgAbajo: Math.round(ri.bottom), tituloArriba: Math.round(rp.top) };
+      }, cfg.banners[i].titulo);
+      const archivo = (await carrusel.archivosDeImagen())[i];
+      await pag.capturarEvidencia(cp, 2, 'item sin imagen Mobile', { elemento: slide });
+      expect(archivo, `el item usa la imagen Desktop (${cfg.banners[i].archivoImagen})`).toBe(cfg.banners[i].archivoImagen);
+      expect(geo.cargada, 'la imagen carga, sin espacio vacío').toBe(true);
+      expect(geo.altoImg, 'la imagen ocupa su espacio').toBeGreaterThan(50);
+      expect(geo.tituloArriba, 'el título va debajo de la imagen').toBeGreaterThanOrEqual(geo.imgAbajo - 2);
+      await pag.capturarEvidencia(cp);
     });
   });
 });

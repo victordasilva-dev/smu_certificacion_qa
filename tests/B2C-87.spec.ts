@@ -1243,8 +1243,8 @@ test.describe('B2C-87 — SP1 2026-11-25', () => {
   test.describe('Mobile 390x844', () => {
     test.use(MOBILE);
 
-    test('TC-B2C87-M-001 · Ordena tus productos en PLP N2, N3, SRP y Colección (Mobile)', async ({ page, testData }) => {
-      const cp = 'TC-B2C87-M-001';
+    /** Abre el modal de filtros en PLP N2, PLP N3, SRP y Colección y verifica "Ordena tus productos". */
+    async function ordenaEnLosCuatroListados(page: Page, testData: Parameters<typeof abrirPorToken>[1], cp: string) {
       test.setTimeout(240000);
       let paso = 1;
       for (const t of ['CATEGORY_N2_URL', 'CATEGORY_N3_URL', 'SRP_URL', 'COLECCION_URL']) {
@@ -1257,6 +1257,14 @@ test.describe('B2C-87 — SP1 2026-11-25', () => {
         await listado.capturarEvidencia(cp, paso++, `opciones en ${t}`);
       }
       await new ListadoProductos(page, '').capturarEvidencia(cp);
+    }
+
+    test('TC-B2C87-M-001 · Ordena tus productos en PLP N2, N3, SRP y Colección (Mobile)', async ({ page, testData }) => {
+      await ordenaEnLosCuatroListados(page, testData, 'TC-B2C87-M-001');
+    });
+
+    test('TC-B2C87-M-024 · El modal de filtros despliega "Ordena tus productos" en PLP N2, N3, SRP y Colección (Mobile)', async ({ page, testData }) => {
+      await ordenaEnLosCuatroListados(page, testData, 'TC-B2C87-M-024');
     });
 
     test('TC-B2C87-M-019 · Cuenta nueva: Pensados para ti ordena como Recomendado (Mobile)', { tag: '@otp' }, async ({ page, testData }) => {

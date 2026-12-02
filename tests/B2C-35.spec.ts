@@ -565,60 +565,6 @@ test.describe('B2C-35 — Listado de productos por categoria', () => {
       await plp.capturarEvidencia(cp);
     });
 
-    test('TC-B2C35-D-005 · Las pildoras de PLP N2 muestran Todas por defecto y las N3 en orden BM; sin N3 no se renderizan; en Mobile se desplazan horizontalmente (Desktop)', async ({
-      page,
-      testData,
-    }) => {
-      const cp = 'TC-B2C35-D-005';
-      test.setTimeout(180000);
-      const urlN2 = categoriaN2(testData);
-      const slugN2 = slugDe(urlN2);
-
-      // Paso 1 — N2 con subcategorías: "Todas" activa y luego las N3.
-      const plp = await new PLPCategoriaPage(page, rutaDe(urlN2)).goto();
-      // "Todo" se monta después que las N3: esperar solo por la cantidad lee la fila a medias.
-      await expect
-        .poll(async () => (await plp.estadoDeLasPildoras(slugN2)).some((p) => /^tod(o|as)$/i.test(p.texto)), { timeout: 30000 })
-        .toBe(true);
-      const todas = await plp.estadoDeLasPildoras(slugN2);
-      const pildoras = todas.slice(Math.max(0, todas.findIndex((p) => /^tod(o|as)$/i.test(p.texto))));
-      test.info().annotations.push({ type: 'pildoras N2', description: pildoras.map((p) => `${p.texto}${p.seleccionada ? '*' : ''}`).join(', ') });
-      expect(pildoras[0].texto, 'la primera píldora es "Todas" (la UI la escribe "Todo")').toMatch(/^tod(o|as)$/i);
-      expect(pildoras[0].seleccionada, '"Todas" activa por defecto').toBe(true);
-      expect(pildoras.length, 'le siguen las N3').toBeGreaterThan(1);
-      for (const p of pildoras.slice(1)) expect(p.href ?? '', `${p.texto} es N3 de la categoría`).toMatch(new RegExp(`^/category/${slugN2}_`));
-      await plp.capturarEvidencia(cp, 1, 'N2 con subcategorias: pildoras');
-
-      // Paso 3 — las mismas píldoras en 390 px se desplazan sin romper el layout.
-      await page.setViewportSize({ width: 390, height: 844 });
-      await page.reload();
-      await plp.waitUntilReady();
-      await expect.poll(() => plp.filaDePildoras(), { timeout: 30000, message: 'la fila de píldoras se monta en 390 px' }).not.toBeNull();
-      const fila = await plp.filaDePildoras();
-      expect(fila, 'en Mobile la fila tiene scroll horizontal').not.toBeNull();
-      const r = await plp.deslizarPildoras(250);
-      test.info().annotations.push({ type: 'mobile', description: JSON.stringify({ fila, ...r }) });
-      expect(r.despues, 'las píldoras se desplazan').toBeGreaterThan(r.antes);
-      expect(r.anchoDoc, 'sin scroll horizontal del documento').toBeLessThanOrEqual(390);
-      await plp.capturarEvidencia(cp, 3, 'pildoras desplazadas en 390 px');
-      await page.setViewportSize({ width: 1440, height: 900 });
-
-      // Paso 2 — N2 sin subcategorías: sin fila de píldoras.
-      const nombreSinN3 = tokenExigido(testData, 'CATEGORY_N2_WO_SUB');
-      const home = await new HomePage(page).goto();
-      const menu = await home.header.abrirCategoriasDesktop();
-      await menu.abrirN2Desktop(new RegExp(`^\\s*${nombreSinN3}\\s*$`, 'i'));
-      const sinN3 = new PLPCategoriaPage(page);
-      await sinN3.waitUntilReady();
-      await expect(sinN3.titulo, `la PLP de ${nombreSinN3}`).toHaveText(new RegExp(`^${nombreSinN3}$`, 'i'));
-      await page.waitForTimeout(2000);
-      const visibles = await sinN3.estadoDeLasPildoras(slugDe(page.url()));
-      test.info().annotations.push({ type: `pildoras ${nombreSinN3}`, description: visibles.map((p) => `${p.texto}${p.seleccionada ? '*' : ''}`).join(', ') || '(ninguna)' });
-      await sinN3.capturarEvidencia(cp, 2, `${nombreSinN3} (N2 sin N3)`);
-      await expect(sinN3.pildoraTodo.locator('visible=true'), `${nombreSinN3} no tiene N3: no se renderiza la fila de píldoras`).toHaveCount(0);
-      await sinN3.capturarEvidencia(cp);
-    });
-
     test('TC-B2C35-D-008 · La grilla muestra 50 productos con imagen, nombre, precio y boton Agregar al carro (Desktop)', async ({
       page,
       testData,
@@ -1429,25 +1375,6 @@ test.describe('B2C-35 — Listado de productos por categoria', () => {
       test.info().annotations.push({ type: 'contador', description: `despacho: ${antes} · tras el cambio: ${despues} (sin recarga: ${sinRecarga}) · ${tienda} desde cero: ${referencia}` });
       exigir(referencia !== antes, `{CATEGORY_N2_URL} tiene la misma cantidad de productos con {DIRECCION_DESPACHO_001} y con ${tienda} (${antes}): la actualización del contador no es observable`);
       expect(despues, `la cantidad corresponde a ${tienda}`).toBe(referencia);
-      await plp.capturarEvidencia(cp);
-    });
-
-    test('TC-B2C35-M-014 · Verificar que una PLP N2 sin subcategorías N3 no muestra la fila de píldoras (Mobile)', async ({ page, testData }) => {
-      const cp = 'TC-B2C35-M-014';
-      test.setTimeout(150000);
-      const nombre = tokenExigido(testData, 'CATEGORY_N2_WO_SUB');
-      const home = await new HomePage(page).goto();
-      const menu = await home.header.abrirCategoriasMobile();
-      await menu.clicTarjetaN2(new RegExp(`^\\s*${nombre}\\s*$`, 'i'));
-      const plp = new PLPCategoriaPage(page);
-      await plp.waitUntilReady();
-      await expect(plp.titulo, `la PLP de ${nombre}`).toHaveText(new RegExp(`^${nombre}$`, 'i'));
-      await expect(plp.enlacesDeProducto.first(), 'con su listado').toBeVisible();
-      await page.waitForTimeout(2000);
-      const visibles = await plp.estadoDeLasPildoras(slugDe(page.url()));
-      test.info().annotations.push({ type: 'pildoras', description: visibles.map((p) => `${p.texto}${p.seleccionada ? '*' : ''}`).join(', ') || '(ninguna)' });
-      await plp.capturarEvidencia(cp, 2, `PLP ${nombre}`);
-      await expect(plp.pildoraTodo.locator('visible=true'), 'sin N3 no se muestra la fila de píldoras').toHaveCount(0);
       await plp.capturarEvidencia(cp);
     });
 

@@ -17,9 +17,22 @@ __pycache__/
 *.apk
 *.ipa
 
-# Artefactos pesados de Playwright (no se suben a GitHub: pasan el límite de 100 MB)
-# Trazas y videos de las corridas: se quedan locales; en el repo van el .md y los PNG
+# La evidencia (el .md por HU y sus capturas) queda en la máquina del QA; el equipo la ve en el Word
+# del workspace. No viaja con la suite del cliente.
+evidencias/
 
+# El repo es la suite que corre el cliente en su CI/CD. El preflight de data es parte del flujo
+# del agente (lee la lista de TC que arma qa_excel.py desde la planilla) y en el pipeline no
+# aporta: se queda en la máquina del agente.
+tests-preflight/
+playwright.preflight.config.ts
+
+# Lo usa `npm run test:reintentar-ambiente` en el pipeline: tiene que viajar con el repo aunque
+# el proyecto ignore otros scripts locales (si ignoras la carpeta, usa `scripts/*`, no `scripts/`,
+# o esta excepción no tiene efecto).
+!scripts/reintentar-ambiente.mjs
+
+# --- Propio del proyecto (no viene del molde) ---
 # Locales, sensibles o temporales (no se suben a GitHub)
 tools/
 .qa/respaldo/
@@ -31,11 +44,3 @@ tools/
 # scripts locales, salvo el que usa el pipeline (`scripts/*`, no `scripts/`: si no, la excepción no aplica)
 scripts/*
 !scripts/reintentar-ambiente.mjs
-
-# El preflight de data es del flujo del agente; el repo es la suite que corre el CI del cliente.
-tests-preflight/
-playwright.preflight.config.ts
-
-# La evidencia (el .md por HU y sus capturas) queda solo en la máquina del QA; el equipo la ve en
-# el Word del workspace de OneDrive. No viaja con la suite del cliente.
-evidencias/

@@ -5,6 +5,7 @@ import { loginConOtp } from './support/loginOtp';
 import { conEstado } from './support/estadoCompartido';
 import { ListadoProductos } from './pages/ListadoProductos';
 import { PanelFiltros } from './pages/PanelFiltros';
+import { exigir } from './support/precondicion';
 
 /**
  * B2C-95 — Filtro "Ofertas" del panel de filtros (PLP/SRP/Colección).
@@ -342,6 +343,110 @@ async function casoOfertasYMarca(page: Page, testData: Datos, cp: string, plpTok
   await listado.capturarEvidencia(cp);
 }
 
+/** La marca de un producto, tal como el shelf la antepone al nombre ("Marca | Producto"). */
+function marcaDe(nombre: string): string {
+  return nombre.includes('|') ? nombre.split('|')[0].trim() : '';
+}
+
+/**
+ * D-008/M-008 (SP1): Ofertas + dos marcas. OR dentro de Marca, AND con Ofertas.
+ *
+ * La precondición pide que cada marca elegida tenga productos en oferta **y** sin oferta: es lo
+ * único que distingue un OR de un AND. Se comprueba en el listado sin filtrar, antes de abrir el
+ * panel, y si no hay dos marcas así el caso corta como precondición. El resultado esperado se
+ * arma del mismo listado sin filtrar —los productos en oferta de las dos marcas— y se compara
+ * nombre por nombre con lo que queda tras aplicar.
+ */
+async function casoOfertasYDosMarcas(page: Page, testData: Datos, cp: string, plpToken: string): Promise<void> {
+  const listado = await abrirListado(page, testData, plpToken);
+  const sinFiltrar = await listado.productosConPromocion();
+  await listado.capturarEvidencia(cp, 2, 'PLP sin filtros');
+
+  const panel = await listado.abrirPanelDeFiltros();
+  await listado.capturarEvidencia(cp, 4, 'panel de filtros abierto', { elemento: panel.root });
+  await panel.alternarOfertas();
+  const conOfertas = await panel.conteoDelBoton();
+  await listado.capturarEvidencia(cp, 6, 'toggle Ofertas activo y conteo del boton', { elemento: panel.root });
+
+  const mixtas = (await marcasDisponibles(panel)).filter((m) => {
+    const deLaMarca = sinFiltrar.filter((p) => marcaDe(p.nombre) === m);
+    return deLaMarca.some((p) => p.promocion) && deLaMarca.some((p) => !p.promocion);
+  });
+  exigir(mixtas.length >= 2, `la PLP no tiene dos marcas con productos en oferta y sin oferta (hay: ${mixtas.join(', ') || 'ninguna'})`);
+  const [m1, m2] = mixtas;
+
+  await alternarMarca(panel, m1);
+  const conUna = await panel.conteoDelBoton();
+  await listado.capturarEvidencia(cp, 8, `Ofertas + ${m1}`, { elemento: panel.root });
+  await alternarMarca(panel, m2);
+  const conDos = await panel.conteoDelBoton();
+  await listado.capturarEvidencia(cp, 10, `Ofertas + ${m1} + ${m2}`, { elemento: panel.root });
+
+  await panel.aplicar();
+  const resultado = await listado.productosConPromocion();
+  const encabezado = await listado.conteoDeclarado();
+  await listado.capturarEvidencia(cp, 12, 'listado resultante');
+
+  const esperados = sinFiltrar
+    .filter((p) => p.promocion && [m1, m2].includes(marcaDe(p.nombre)))
+    .map((p) => p.nombre)
+    .sort();
+  expect(conUna, `con Ofertas + ${m1} el conteo baja respecto de Ofertas solo`).toBeLessThanOrEqual(conOfertas as number);
+  expect(conDos as number, `al sumar ${m2} el conteo aumenta (OR dentro de Marca)`).toBeGreaterThan(conUna as number);
+  expect(resultado.filter((p) => !p.promocion).map((p) => p.nombre), 'productos sin oferta en el resultado').toEqual([]);
+  expect(
+    resultado.filter((p) => ![m1, m2].includes(marcaDe(p.nombre))).map((p) => p.nombre),
+    `productos de otras marcas (ni ${m1} ni ${m2})`,
+  ).toEqual([]);
+  expect(resultado.map((p) => p.nombre).sort(), `el resultado son exactamente los productos en oferta de ${m1} o ${m2}`).toEqual(esperados);
+  expect(encabezado, 'el conteo del encabezado coincide con el del botón').toBe(conDos);
+
+  await listado.capturarEvidencia(cp);
+}
+
+/** D-009/M-009 (SP1): la tarjeta Ofertas en la SRP —primera, con conteo, apagada— y su aplicación. */
+async function casoOfertasEnSrp(page: Page, testData: Datos, cp: string, srpToken: string): Promise<void> {
+  const listado = await abrirListado(page, testData, srpToken);
+  await listado.capturarEvidencia(cp, 2, 'SRP con los resultados de la busqueda');
+  const panel = await listado.abrirPanelDeFiltros();
+  const posicion = await panel.posicionDeOfertas();
+  const conteo = await panel.conteoDeOfertas();
+  const activo = await panel.ofertasActivo();
+  await listado.capturarEvidencia(cp, 6, 'tarjeta Ofertas primera, con su conteo y el toggle apagado', { elemento: panel.root });
+  expect(posicion, 'Ofertas es el primer filtro de "Aplica tus filtros"').toBe(0);
+  expect(conteo, 'la tarjeta muestra la cantidad de productos en oferta').not.toBeNull();
+  expect(conteo as number, 'la cantidad de productos en oferta').toBeGreaterThan(0);
+  expect(activo, 'el toggle viene desactivado').toBe(false);
+  await panel.cerrarConLaX();
+  await casoAplicarOfertasDesde(listado, cp, 6);
+}
+
+/**
+ * M-005: en una PLP sin productos en oferta el panel no muestra la tarjeta Ofertas.
+ *
+ * La precondición ("la PLP no tiene productos en oferta") se comprueba en el listado antes de abrir
+ * el panel: si algún producto trae promoción, la data declarada no sirve para el caso y se corta
+ * como precondición, no como defecto del filtro.
+ */
+async function casoSinOfertas(page: Page, testData: Datos, cp: string, plpToken: string): Promise<void> {
+  const listado = await abrirListado(page, testData, plpToken);
+  const total = await listado.conteoDeclarado();
+  const productos = await listado.productosConPromocion();
+  await listado.capturarEvidencia(cp, 2, 'PLP sin productos en oferta');
+  exigir(productos.length > 0, 'la PLP declarada no muestra productos');
+  const enOferta = productos.filter((p) => p.promocion).map((p) => p.nombre);
+  exigir(enOferta.length === 0, `la PLP declarada sí tiene productos en oferta: ${enOferta.join(', ')}`);
+  test.info().annotations.push({ type: 'precondicion', description: `${productos.length} de ${total} productos revisados, ninguno en oferta` });
+
+  const panel = await listado.abrirPanelDeFiltros();
+  await listado.capturarEvidencia(cp, 4, 'panel de filtros abierto', { elemento: panel.root });
+
+  expect(await panel.ofertasPresente(), 'el panel no muestra la tarjeta Ofertas').toBe(false);
+  const marcas = await marcasDisponibles(panel);
+  expect(marcas.length, 'el panel muestra los demás filtros con productos disponibles').toBeGreaterThan(0);
+  await listado.capturarEvidencia(cp);
+}
+
 /**
  * D-007/M-007: el mismo caso que aplicar Ofertas, con la sesión de {COMPRADOR_USER} ya iniciada.
  * Antes de filtrar se exige que la sesión siga viva: si el header ofrece "Ingresa aquí", el caso
@@ -388,6 +493,16 @@ test.describe('B2C-95 — Filtro Ofertas en el panel de filtros', () => {
     test('TC-B2C95-D-006 · Combinacion del filtro Ofertas con un filtro adicional mediante logica AND (Desktop)', async ({ page, testData }) => {
       await casoOfertasYMarca(page, testData, 'TC-B2C95-D-006', 'PLP_URL');
     });
+
+    test('TC-B2C95-D-008 · Ofertas combinado con dos marcas muestra productos en oferta de cualquiera de las marcas (Desktop)', async ({ page, testData }) => {
+      test.setTimeout(240000);
+      await casoOfertasYDosMarcas(page, testData, 'TC-B2C95-D-008', 'PLP_URL_PRECIO_OFERTA');
+    });
+
+    test('TC-B2C95-D-009 · El filtro Ofertas se muestra y filtra el listado en la SRP (Desktop)', async ({ page, testData }) => {
+      test.setTimeout(240000);
+      await casoOfertasEnSrp(page, testData, 'TC-B2C95-D-009', 'SRP_URL');
+    });
   });
 
   test.describe('Mobile 390x844', () => {
@@ -409,8 +524,23 @@ test.describe('B2C-95 — Filtro Ofertas en el panel de filtros', () => {
       await casoDesactivarOfertas(page, testData, 'TC-B2C95-M-004', 'PLP_URL_PRECIO_OFERTA');
     });
 
+    test('TC-B2C95-M-005 · El filtro Ofertas no se muestra en una PLP sin productos en oferta (Mobile)', async ({ page, testData }) => {
+      test.setTimeout(240000);
+      await casoSinOfertas(page, testData, 'TC-B2C95-M-005', 'PLP_URL_SIN_OFERTAS');
+    });
+
     test('TC-B2C95-M-006 · Ofertas combinado con otro filtro muestra solo productos que cumplen ambos (Mobile)', async ({ page, testData }) => {
       await casoOfertasYMarca(page, testData, 'TC-B2C95-M-006', 'PLP_URL_PRECIO_OFERTA');
+    });
+
+    test('TC-B2C95-M-008 · Ofertas combinado con dos marcas muestra productos en oferta de cualquiera de las marcas (Mobile)', async ({ page, testData }) => {
+      test.setTimeout(240000);
+      await casoOfertasYDosMarcas(page, testData, 'TC-B2C95-M-008', 'PLP_URL_PRECIO_OFERTA');
+    });
+
+    test('TC-B2C95-M-009 · El filtro Ofertas se muestra y filtra el listado en la SRP (Mobile)', async ({ page, testData }) => {
+      test.setTimeout(240000);
+      await casoOfertasEnSrp(page, testData, 'TC-B2C95-M-009', 'SRP_URL');
     });
   });
 

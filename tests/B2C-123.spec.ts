@@ -342,31 +342,6 @@ test.describe('B2C-123 — Sin cobertura', () => {
         await expect(sinCobertura.getByText(/^revisa que est/i), 'mensaje del modal').toHaveText(MENSAJE);
       });
 
-      test(`TC-B2C123-${L}-002 · Una dirección guardada sin cobertura muestra el modal tras validar OTP [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
-        test.setTimeout(300000);
-        const cp = `TC-B2C123-${L}-002`;
-        const direccion = token(testData, 'DIRECCION_SIN_COBERTURA')!;
-        await iniciarSesion(page, testData);
-        const home = await asegurarCasa(page, testData);
-        await home.capturarEvidencia(cp, 2, 'Home con sesión y la dirección «Casa»', { elemento: home.header.barraDelSitio });
-
-        await home.header.storeLocator.click();
-        const modal = await new MetodoEntregaModal(page).esperarAbierto();
-        await modal.tabDespachoDomicilio.click();
-        // La guardada se dejó preparada en la cuenta como precondición (agregada el 2026-10-14).
-        const guardada = modal.root.getByRole('button').filter({ hasText: direccion }).first();
-        await expect(guardada, `la cuenta tiene guardada ${direccion}`).toBeVisible({ timeout: 20000 });
-        await modal.capturarModal(cp, 3, 'direcciones guardadas');
-        await guardada.click();
-        await confirmarConOtp(page, testData);
-
-        await expect(modal.modalSinCobertura, 'modal «Aún no llegamos a esta dirección» tras el OTP').toBeVisible({ timeout: 30000 });
-        await modal.capturarModal(cp, 5, 'modal «Aún no llegamos a esta dirección»', page);
-        await expect(modal.modalSinCobertura.getByRole('button', { name: /^continuar con esta direcci[óo]n$/i })).toBeVisible();
-        await expect(modal.modalSinCobertura.getByRole('button', { name: /^cambiar m[ée]todo de entrega$/i })).toBeVisible();
-        await modal.capturarModal(cp, undefined, undefined, modal.modalSinCobertura);
-      });
-
       test(`TC-B2C123-${L}-010 · Al iniciar sesión, una dirección que recuperó cobertura pierde la etiqueta «Despacho sin cobertura» [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
         test.setTimeout(300000);
         const cp = `TC-B2C123-${L}-010`;

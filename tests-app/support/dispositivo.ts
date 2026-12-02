@@ -67,7 +67,16 @@ export function soloAndroid(que: string, porque?: string): void {
 
 /** `adb shell <cmd>` con el mismo timeout que usaba la suite. Devuelve la salida. */
 export function adbShell(cmd: string, timeout = 15000): string {
-  return execSync(`adb shell ${cmd}`, { timeout, maxBuffer: 64 * 1024 * 1024 }).toString();
+  return execSync(`adb shell ${cmd}`, { windowsHide: true, timeout, maxBuffer: 64 * 1024 * 1024 }).toString();
+}
+
+/**
+ * `adb emu <cmd>`: consola del emulador (p. ej. `network speed gsm`, `network delay umts`) para
+ * simular una red lenta. Solo emulador Android.
+ */
+export function adbEmu(cmd: string, timeout = 15000): string {
+  soloAndroid(`adb emu ${cmd.split(' ').slice(0, 2).join(' ')}`);
+  return execSync(`adb emu ${cmd}`, { windowsHide: true, timeout }).toString();
 }
 
 const pausa = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -102,7 +111,7 @@ export async function tamanoPantalla(): Promise<[number, number]> {
 /** Captura de la pantalla completa como PNG. Android: `adb exec-out screencap -p`. */
 export async function captura(): Promise<Buffer> {
   if (esIos()) return actual().screen.screenshot();
-  return execSync('adb exec-out screencap -p', { maxBuffer: 64 * 1024 * 1024, timeout: 30000 });
+  return execSync('adb exec-out screencap -p', { windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: 30000 });
 }
 
 // ─── Toques y gestos ────────────────────────────────────────────────────────────────────────────
@@ -333,7 +342,7 @@ const PERMISOS_UBICACION = ['ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION'];
  */
 export async function permisoUbicacion(otorgar: boolean, id = bundle()): Promise<void> {
   if (esIos()) {
-    execFileSync('xcrun', ['simctl', 'privacy', actual().device.id, otorgar ? 'grant' : 'revoke', 'location', id], { timeout: 30000 });
+    execFileSync('xcrun', ['simctl', 'privacy', actual().device.id, otorgar ? 'grant' : 'revoke', 'location', id], { windowsHide: true, timeout: 30000 });
     return;
   }
   for (const p of PERMISOS_UBICACION) {
@@ -348,5 +357,5 @@ export async function permisoUbicacion(otorgar: boolean, id = bundle()): Promise
 /** Fija la ubicación GPS del dispositivo. Android: `adb emu geo fix` (solo emulador); iOS: `setGeolocation`. */
 export async function fijarUbicacion(lat: number, lon: number): Promise<void> {
   if (esIos()) return actual().device.setGeolocation({ latitude: lat, longitude: lon });
-  execSync(`adb emu geo fix ${lon} ${lat}`, { timeout: 15000 });
+  execSync(`adb emu geo fix ${lon} ${lat}`, { windowsHide: true, timeout: 15000 });
 }

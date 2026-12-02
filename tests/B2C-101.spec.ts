@@ -1,5 +1,6 @@
-import { Page } from '@playwright/test';
-import { test, expect } from './support/fixtures';
+import { Page, Response } from '@playwright/test';
+import { test, expect, token } from './support/fixtures';
+import { exigir } from './support/precondicion';
 import { DESKTOP_1280, MOBILE } from './support/viewports';
 import { BuscadorModal, FormFactor } from './pages/BuscadorModal';
 import { SRPPage } from './pages/SRPPage';
@@ -104,6 +105,51 @@ function listado(nombres: string[], relacionado: RegExp): string {
   return nombres.map((n, i) => `${i + 1}. ${n}${relacionado.test(n) ? '' : ' [ajeno]'}`).join(' · ');
 }
 
+/**
+ * D/M-008 y D/M-009 (re-corrida 2026-12-01): el término sale del token que declara la fila, porque
+ * su paso 3 escribe el token y no un literal. Se agregaron al Excel de data, con autorización del
+ * usuario, {CATEGORIA_EXACTA}=Cervezas, {TERMINO_SINONIMO}=vaquita y {TERMINO_EQUIVALENTE}=leche.
+ * El par vaquita/leche está en el Synonym Dictionary de BM (Merchant Tools › Search).
+ */
+function declarado(testData: Parameters<typeof token>[0], nombre: string): string {
+  const v = token(testData, nombre);
+  exigir(v, `{${nombre}} sin valor en el Excel de data`);
+  return v;
+}
+
+/** Junta las respuestas de product-search de la SRP de `termino` sin filtro de categoría (la SRP siempre manda algún `refine`). */
+function escucharBusqueda(page: Page, termino: string): Response[] {
+  const vistas: Response[] = [];
+  page.on('response', (r) => {
+    if (!/shopper-search\/v1\/.*product-search/.test(r.url())) return;
+    const u = new URL(r.url());
+    if ((u.searchParams.get('q') ?? '').toLowerCase() === termino.toLowerCase() && !u.searchParams.getAll('refine').some((f) => f.startsWith('cgid='))) vistas.push(r);
+  });
+  return vistas;
+}
+
+/**
+ * Los productId de la categoría cuyo nombre es exactamente `nombre`. La SRP no rotula la categoría
+ * de cada shelf, así que se pregunta a la misma API que usa la SRP (mismas cabeceras) con
+ * `refine=cgid=<id>`; el id sale del refinamiento cgid de la propia respuesta de la búsqueda.
+ */
+async function productosDeLaCategoria(page: Page, resp: Response, nombre: string): Promise<{ id: string; ids: Set<string> }> {
+  const json = await resp.json();
+  const plano: { value: string; label: string }[] = [];
+  const recorrer = (vs: any[] | undefined) => (vs ?? []).forEach((v) => { plano.push(v); recorrer(v.values); });
+  recorrer((json.refinements ?? []).find((r: any) => r.attributeId === 'cgid')?.values);
+  const cat = plano.find((c) => c.label.trim().toLowerCase() === nombre.trim().toLowerCase());
+  exigir(cat, `la SRP de "${nombre}" no ofrece una categoría llamada "${nombre}" (categorías: ${plano.map((c) => c.label).join(', ')})`);
+  const u = new URL(resp.url());
+  u.searchParams.set('limit', '200');
+  u.searchParams.set('offset', '0');
+  u.searchParams.append('refine', `cgid=${cat.value}`);
+  const r = await page.request.get(u.toString(), { headers: Object.fromEntries(Object.entries(await resp.request().allHeaders()).filter(([k]) => !k.startsWith(':'))) });
+  expect(r.ok(), `consulta de la categoría ${cat.value}`).toBe(true);
+  const hits: any[] = (await r.json()).hits ?? [];
+  return { id: cat.value, ids: new Set(hits.map((h) => h.productId)) };
+}
+
 test.describe('B2C-101 — Tolerancia del buscador', () => {
   for (const [formFactor, describe, viewport, letra] of [
     ['desktop', 'Desktop 1280x900', DESKTOP_1280, 'D'],
@@ -197,6 +243,56 @@ test.describe('B2C-101 — Tolerancia del buscador', () => {
         // exige que las cinco primeras lo sean.
         const primeras = nombres.slice(0, 5);
         expect(primeras.every((n) => ASADO.test(n)), `primeras posiciones: ${listado(primeras, ASADO)}`).toBe(true);
+        await srp.capturarEvidencia(cp);
+      });
+      test(`TC-B2C-101-${letra}-008 · Coincidencia exacta con categoría prioriza sus productos sobre coincidencias parciales ${sufijo}`, async ({
+        page,
+        testData,
+      }) => {
+        test.setTimeout(120000);
+        const cp = `TC-B2C-101-${letra}-008`;
+        const termino = declarado(testData, 'CATEGORIA_EXACTA');
+        const respuestas = escucharBusqueda(page, termino);
+        const srp = await buscarDesdeElHome(page, formFactor, cp, termino);
+        await esperarConResultados(srp);
+        await expect.poll(() => respuestas.length, { message: 'respuesta de product-search de la SRP' }).toBeGreaterThan(0);
+        const resp = respuestas[respuestas.length - 1];
+        const hits: any[] = (await resp.json()).hits ?? [];
+        const { id, ids } = await productosDeLaCategoria(page, resp, termino);
+
+        // La grilla es la de esa respuesta, en el mismo orden. El shelf antepone la marca
+        // ("Cristal Cerveza | …") y corta los nombres largos con "…": se compara el comienzo.
+        const nombres = await srp.nombresDeProductos();
+        const enGrilla = nombres.slice(0, 10).map((n) => n.split(' | ').pop()!.replace(/…$/, '').trim().slice(0, 18));
+        expect(enGrilla, 'la grilla sigue el orden de la respuesta').toEqual(hits.slice(0, enGrilla.length).map((h) => h.productName.trim().slice(0, 18)));
+
+        const marcas = hits.map((h) => (ids.has(h.productId) ? 'C' : 'x')).join('');
+        const detalle = hits.map((h, i) => `${i + 1}. ${h.productName}${ids.has(h.productId) ? '' : ' [otra categoría]'}`).join(' · ');
+        test.info().annotations.push({ type: 'orden', description: `categoría ${id} (${ids.size}): ${marcas}` });
+        exigir(marcas.includes('x'), `la SRP de "${termino}" no trae productos de otras categorías: la precondición pide coincidencias parciales`);
+        const primeraAjena = marcas.indexOf('x');
+        await srp.shelves.nth(primeraAjena).scrollIntoViewIfNeeded().catch(() => {});
+        await srp.capturarEvidencia(cp, 6, `primer producto fuera de ${termino} (posición ${primeraAjena + 1})`);
+        expect(marcas.startsWith('C'), `la primera posición es de ${termino}: ${detalle}`).toBe(true);
+        expect(marcas.slice(primeraAjena).includes('C'), `ningún producto de ${termino} aparece después de uno de otra categoría: ${detalle}`).toBe(false);
+        await srp.capturarEvidencia(cp);
+      });
+
+      test(`TC-B2C-101-${letra}-009 · Sinónimo configurado en el diccionario SFCC muestra productos del término equivalente ${sufijo}`, async ({
+        page,
+        testData,
+      }) => {
+        const cp = `TC-B2C-101-${letra}-009`;
+        const sinonimo = declarado(testData, 'TERMINO_SINONIMO');
+        const equivalente = declarado(testData, 'TERMINO_EQUIVALENTE');
+        const srp = await buscarDesdeElHome(page, formFactor, cp, sinonimo);
+
+        await esperarConResultados(srp);
+        const nombres = await srp.nombresDeProductos();
+        const delEquivalente = nombres.filter((n) => n.toLowerCase().includes(equivalente.toLowerCase()));
+        const conSinonimo = nombres.filter((n) => n.toLowerCase().includes(sinonimo.toLowerCase()));
+        exigir(conSinonimo.length === 0, `"${sinonimo}" aparece en el nombre de productos (${conSinonimo.join(' · ')}): la precondición pide que no`);
+        expect(delEquivalente.length, `productos de "${equivalente}" en la SRP de "${sinonimo}": ${nombres.join(' · ')}`).toBeGreaterThan(nombres.length / 2);
         await srp.capturarEvidencia(cp);
       });
     });

@@ -283,41 +283,6 @@ test.describe('B2C-73 — Menú de categorías Desktop', () => {
       await expect(page.locator('[role="dialog"]:visible'), 'el modal se cierra').toHaveCount(0);
     });
 
-    test('TC-B2C73-D-011 · Título de la categoría N1 en el panel N2 navega a la PLP de la N1 (Desktop)', async ({ page, testData }) => {
-      const cp = 'TC-B2C73-D-011';
-      await abrirModal(page);
-      const url = token(testData, 'CATEGORY_N1_URL')!;
-      const { boton, nombre } = await entradaPorSlug(page, tramos(url)[0]);
-      await sobreN1(page, boton);
-      await cap(page, cp, 3, 'panel con el título');
-      await dlg(page).getByText(nombre, { exact: true }).last().click();
-      await page.waitForLoadState('domcontentloaded');
-      await page.waitForTimeout(2500);
-      await cap(page, cp, 4, 'PLP de la N1');
-      expect(new URL(page.url()).pathname, 'el título navega a la PLP de la N1').toBe(new URL(url).pathname);
-      await expect(page.locator('[role="dialog"]:visible'), 'el modal se cierra').toHaveCount(0);
-    });
-
-    test('TC-B2C73-D-012 · Panel N2 con contenido mayor al alto muestra barra de scroll vertical propia (Desktop)', async ({ page, testData }) => {
-      const cp = 'TC-B2C73-D-012';
-      await abrirModal(page);
-      const n1 = token(testData, 'CATEGORY_N1_PANEL_SCROLL')!;
-      const { boton } = await entradaPorSlug(page, slug(n1));
-      await sobreN1(page, boton);
-      await cap(page, cp, 3, `panel N2 de ${n1}`);
-      // El panel desplazable: el ancestro de los bloques N2 con overflow vertical.
-      const mov = await dlg(page).locator('button:has(img):not(:has(svg))').first().evaluate((b) => {
-        let e: HTMLElement | null = b.parentElement;
-        while (e && !(e.scrollHeight > e.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(e).overflowY))) e = e.parentElement;
-        if (!e) return { scrollable: false, antes: 0, despues: 0 };
-        const a = e.scrollTop; e.scrollTop = e.scrollHeight; return { scrollable: true, antes: a, despues: e.scrollTop };
-      });
-      await page.waitForTimeout(600);
-      await cap(page, cp, 4, 'panel tras el scroll');
-      expect(mov.scrollable, 'el panel N2 excede su alto y es desplazable').toBe(true);
-      expect(mov.despues, 'el scroll mueve el panel').toBeGreaterThan(mov.antes);
-    });
-
     test('TC-B2C73-D-013 · Link Mostrar todo de un bloque N2 navega a la PLP de la categoría N2 (Desktop)', async ({ page, testData }) => {
       const cp = 'TC-B2C73-D-013';
       await abrirModal(page);

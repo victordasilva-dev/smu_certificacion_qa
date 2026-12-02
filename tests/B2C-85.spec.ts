@@ -9,6 +9,7 @@ import { ShelfProducto } from './pages/ShelfProducto';
 import { loginConOtp } from './support/loginOtp';
 import { conCandado } from './support/candadoOtp';
 import { exigir } from './support/precondicion';
+import { conEstado } from './support/estadoCompartido';
 
 /**
  * B2C-85 — Página "Mis productos frecuentes" (My Usuals).
@@ -569,6 +570,107 @@ test.describe('B2C-85 — Mis productos frecuentes', () => {
       await myUsuals.capturarEvidencia(cp, 3, 'home con el drawer de login abierto');
 
       await myUsuals.capturarEvidencia(cp);
+    });
+  });
+});
+
+/** Sesión con {COMPRADOR_USER} por correo + OTP, una vez por corrida (Desktop y Mobile la comparten). */
+const sesionComprador = conEstado('comprador', async (page, data) => {
+  const correo = token(data, 'COMPRADOR_USER');
+  if (!correo) throw new Error('Falta {COMPRADOR_USER} en el Excel de data: los TC lo declaran');
+  await page.goto('/');
+  await loginConOtp(page, correo);
+});
+
+/** La petición del customer, que trae el atributo `c_myUsuals`. */
+const CUSTOMER_RE = /\/shopper-customers\/v1\/organizations\/[^/]+\/customers\/[^/?]+\?/;
+
+/**
+ * D-011 / M-004 — "Reintentar" tras un error al recuperar `c_myUsuals`.
+ *
+ * El error se simula como en D-008: la petición del customer responde 500. "Desarrollo restablece
+ * la respuesta" (paso 5) es quitar esa intercepción; a partir de ahí la petición llega al servidor
+ * real, retenida 2,5 s para que el estado de carga sea observable (como en D-007).
+ */
+async function reintentarTrasError(page: Page, testData: Parameters<typeof token>[0], cp: string, verbo: string) {
+  const myUsuals = new MyUsualsPage(page);
+  const home = new HomePage(page);
+
+  // Pasos 1-2 — la Home con la sesión iniciada (estado compartido de {COMPRADOR_USER}).
+  await home.goto();
+  await expect(home.header.saludo, 'la Home muestra la sesión iniciada').toBeVisible({ timeout: 30000 });
+  await home.capturarEvidencia(cp, 2, 'home con la sesion iniciada');
+
+  // Paso 3 y 4 — error simulado al recuperar c_myUsuals.
+  let cortadas = 0;
+  const fallar = (r: import('@playwright/test').Route) => {
+    if (r.request().method() !== 'GET') return r.continue();
+    cortadas += 1;
+    return r.fulfill({ status: 500, contentType: 'application/json', body: '{"title":"Internal Server Error"}' });
+  };
+  await page.route(CUSTOMER_RE, fallar);
+  await page.goto(tokenExigido(testData, 'MY_USUALS_URL'), { waitUntil: 'domcontentloaded' });
+  const mensaje = page.getByText(/no podemos cargar su informaci[oó]n/i).first();
+  const reintentar = page.getByRole('button', { name: /reintentar/i });
+  await exigirVisibleOFallar(reintentar, 'el error simulado no produjo el botón Reintentar');
+  expect(cortadas, 'se simuló el error al recuperar el customer').toBeGreaterThan(0);
+  await expect(mensaje, 'se muestra "No podemos cargar su información"').toBeVisible();
+  await myUsuals.capturarEvidencia(cp, 4, 'mensaje de error y Reintentar');
+
+  // Paso 5 — se restablece la respuesta.
+  await page.unroute(CUSTOMER_RE, fallar);
+  let pedidas = 0;
+  await page.route(CUSTOMER_RE, async (r) => {
+    if (r.request().method() === 'GET') {
+      pedidas += 1;
+      await new Promise((res) => setTimeout(res, 2500));
+    }
+    await r.continue();
+  });
+
+  // Paso 6 — Reintentar.
+  await reintentar.click();
+  await page.waitForTimeout(1000);
+  await myUsuals.capturarEvidencia(cp, 6, `tras ${verbo} Reintentar`);
+
+  // Paso 7 / esperado — el error desaparece, se ve la carga y luego "Mis productos frecuentes (N)" con la grilla.
+  await page.waitForTimeout(8000);
+  await myUsuals.capturarEvidencia(cp, 7, 'resultado del reintento');
+  expect.soft(pedidas, 'Reintentar vuelve a solicitar los datos del customer').toBeGreaterThan(0);
+  await expect(mensaje, 'desaparece el mensaje de error').toBeHidden();
+  await expect(myUsuals.tarjetas.first(), 'se muestra la grilla de productos frecuentes').toBeVisible({ timeout: 20000 });
+  await expect(myUsuals.titulo, 'el título muestra la cantidad: "Mis productos frecuentes (N)"').toContainText(/\(\d+\)/);
+  await myUsuals.capturarEvidencia(cp);
+}
+
+/** Corta el caso con PRECONDICION_NO_DISPONIBLE si el locator no aparece (no es el esperado). */
+async function exigirVisibleOFallar(locator: import('@playwright/test').Locator, queFalta: string) {
+  const ok = await locator.waitFor({ state: 'visible', timeout: 25000 }).then(() => true, () => false);
+  exigir(ok, queFalta);
+}
+
+test.describe('B2C-85 — Reintentar tras un error de carga', { tag: '@otp' }, () => {
+  test.use({ storageState: sesionComprador });
+
+  test.describe('Desktop 1440x900', () => {
+    test.use(DESKTOP);
+    test('TC-B2C85-D-011 · Verificar que "Reintentar" recupera los productos frecuentes despues de un error de carga (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      test.setTimeout(240000);
+      await reintentarTrasError(page, testData, 'TC-B2C85-D-011', 'hacer clic en');
+    });
+  });
+
+  test.describe('Mobile 390x844', () => {
+    test.use(MOBILE);
+    test('TC-B2C85-M-004 · Verificar que "Reintentar" recupera los productos frecuentes despues de un error de carga (Mobile)', async ({
+      page,
+      testData,
+    }) => {
+      test.setTimeout(240000);
+      await reintentarTrasError(page, testData, 'TC-B2C85-M-004', 'tocar');
     });
   });
 });

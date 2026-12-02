@@ -59,7 +59,7 @@ function pesos(texto: string): number {
 test.describe('B2C-38 — Cantidad y eliminación en el carro', () => {
   for (const [ff, vp, L, sufijo, cpN] of [
     ['Desktop 1440x900', DESKTOP, 'D', 'Desktop', '014'],
-    ['Mobile 390x844', MOBILE, 'M', 'Mobile', '016'],
+    // M-016 se lleva a mano (planilla): ya no se automatiza aquí.
   ] as const) {
     test.describe(ff, () => {
       test.use(vp);

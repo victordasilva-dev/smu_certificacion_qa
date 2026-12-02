@@ -1,7 +1,7 @@
 {
  "flow": "plp-panel-filtros",
  "last_updated": "2026-11-17T15:00:00Z",
- "version": 10,
+ "version": 13,
  "description": "Panel de filtros de la PLP/SRP/Colección: header, carrusel de orden, secciones colapsables por tipo de filtro, zona de filtros aplicados con chips, botón inferior de aplicar, estado sin resultados. Es el objeto de la HU B2C-71.",
  "source": {
   "suite": "B2C-71",
@@ -207,6 +207,9 @@
   "intercepts_useful": []
  },
  "observations": [
+  "CORRIDA 2026-12-01 (B2C-98 SP1, 24 TC): 24 Aprobado en Leches blancas ({PLP_FILTROS_URL}). En DEV c_tipoEnvase y c_formato solo tenian 2 valores (Caja/Tetra Pak, Individual/Pack) en todo el catalogo: se crearon QA-B2C98-01..04 (marca 'QA B2C-98', Botella/Bolsa/Lata/Frasco y Familiar/Mini/Multipack/Granel) por Merchant Tools + Product Index rebuild -> 6 valores cada uno, 37 productos. Deshacer: .qa/run/data-prueba/2026-12-01/*-deshacer.zip. TRAMPAS: (1) PanelFiltros.alternarCasilla filtra por subcadena: 'Pack' encuentra 'Multipack' -> usar regex exacta (alternarExacta en B2C-98.spec). (2) Cada recalculo vuelve a mostrar solo 5 opciones: re-expandir 'Ver todas' antes de leer o clicar la 6ta. (3) Dropdown con exactamente 5 opciones: Marca en /search?q=leche%20descremada. (4) Soprole+Caja solo existe en formato Pack.",
+  "CORRIDA 2026-12-01 (B2C-97 SP1): FILTRO PRECIO USA EL PRECIO DE LISTA ('Antes'), no el de venta: en carnes_vacuno el componente ofrece $3.000-$42.980 (Antes de 'PRUEBA QA' y de Bagual Negro) mientras la PLP muestra $2.400-$39.311; refine=price=(3000..5000) devuelve el producto mostrado a $2.400 -> bug B2C-1654 (web, M-002/D-002) = B2C-1610 (App). Para casos de rango, elegir marcas/productos sin 'Antes:'. SLIDER (Chakra) EN WEBKIT MOBILE NO SE PUEDE ARRASTRAR AUTOMATIZADO: ni mouse, ni pointer touch sinteticos, ni TouchEvent (Illegal constructor); en chromium 390 px dragTo si funciona -> M-003 Bloqueado. OJO: correr un spec temporal SIN filtro (-g) limpia test-results/evidence entero: explorar con -g o regenerar capturas despues.",
+  "CORRIDA 2026-12-01 (B2C-95 SP1 D/M-008, D/M-009): 4 Aprobado. carnes_vacuno: 15 productos, 8 en oferta; marcas con oferta Y sin oferta = Brasil Paraguay (Tapapecho 2.2 en oferta / Posta paleta no) y Nacional (Abastero, Tapapecho en oferta / Choclillo no). La seccion Marca muestra 5 + 'Ver todas'; con Ofertas activo lista solo marcas con ofertas (Bagual Negro, Brasil Paraguay, Daily Beef, Fundo Rio Alegre, Nacional). SRP carne: 76 resultados (50 renderizados por pagina), 12 en oferta, Ofertas primer filtro. La marca del producto es el prefijo 'Marca | ' del nombre del shelf.",
   "CORRIDA 2026-11-17 B2C-95 SP1: M-001..M-004, M-006, D-007, M-007 Aprobado; M-005 Bloqueado Data ({PLP_URL_SIN_OFERTAS} sin fila). carnes_vacuno tiene hoy 14 productos y 7 en oferta. La tarjeta dice 'Ofertas 🤩' (la planilla escribe 😎).",
   "SHELF EN MOBILE 390: el boton de favoritos va mas anidado; 'div:has(> div > button[Guardar en favoritos])' cae en el contenedor de la imagen (sin nombre ni precios). La tarjeta es el primer ancestro div con h3 o boton Agregar/Ver similares; el nombre completo esta en el h3 (no en un boton). ListadoProductos.shelves ya lo hace.",
   "SHELF CON SESION: un producto guardado como favorito lleva aria-label 'Quitar de favoritos'. Anclar solo en 'Guardar en favoritos' pierde esas tarjetas (vhchirinos+comprador tiene 3 favoritos en carnes_vacuno). Ojo: BuscadorModal, CombinaLaPromoModal, HomePage, PLPCategoriaN1Page y PLPCategoriaPage siguen anclando solo en 'Guardar' (riesgo latente con sesion).",

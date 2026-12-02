@@ -1,8 +1,11 @@
 import { Page } from '@playwright/test';
-import { test, expect } from './support/fixtures';
+import { test, expect, token } from './support/fixtures';
 import { DESKTOP, MOBILE } from './support/viewports';
+import { exigir } from './support/precondicion';
+import type { LoadedTestData } from './support/testData';
 import { HomePage } from './pages/HomePage';
 import { CarruselBanners } from './pages/CarruselBanners';
+import { PaginaPageDesigner, CarruselPD, sinUrl } from './pages/PaginaPageDesigner';
 
 /**
  * B2C-79 — Carrusel de Banners del Home/Landing (variantes T1, T2 y T4).
@@ -473,3 +476,430 @@ test.describe('B2C-79 — Carrusel de Banners', () => {
     });
   });
 });
+
+/**
+ * Los estados que el Home no tiene, armados en la página de prueba de Page Designer.
+ *
+ * La fila de cada TC declara la página (`{URL_CARRUSEL_QA}`, `{URL_CON_BANNER_T2}`,
+ * `{URL_CON_BANNER_T4}`) y el caso elige **por su configuración publicada** el Carrusel Banner
+ * que está en el estado que pide (variante, indicadores, controles, cantidad de banners…). Si la
+ * página no tiene un carrusel en ese estado, el caso corta con `PRECONDICION_NO_DISPONIBLE` antes
+ * de mirar nada: la configuración la arma QA en Business Manager (evidencia en el reporte BM).
+ */
+type CriterioPD = (c: CarruselPD) => boolean;
+
+async function abrirEnPaginaPD(
+  page: Page,
+  testData: LoadedTestData,
+  tok: string,
+  criterio: CriterioPD,
+  queFalta: string,
+) {
+  const url = token(testData, tok);
+  exigir(url, `el token {${tok}} no tiene valor en el Excel de data`);
+  const pag = new PaginaPageDesigner(page);
+  await pag.gotoUrl(url);
+  await pag.recorrerCompleto();
+  const cfg = (await pag.carruseles()).find(criterio);
+  exigir(cfg, queFalta);
+  const carrusel = pag.carrusel(cfg.id);
+  return { pag, cfg, carrusel };
+}
+
+const T2_CON_INDICADORES: CriterioPD = (c) =>
+  c.variante === 't2_compact' && c.showDots && c.showArrows && c.banners.length >= 3;
+const T2_CON_URL: CriterioPD = (c) =>
+  c.variante === 't2_compact' && c.banners.some((b) => !sinUrl(b));
+const T4_CON_URL: CriterioPD = (c) => c.variante === 't4' && c.banners.some((b) => !sinUrl(b));
+const T4_SIN_INDICADORES_CON_AUTOPLAY: CriterioPD = (c) =>
+  c.variante === 't4' && !c.showDots && c.autoplay;
+const T1_SIN_CONTROLES: CriterioPD = (c) =>
+  c.variante === 't1_full' && !c.showArrows && c.banners.length >= 2;
+
+test.describe('B2C-79 — Carrusel de Banners en la página de prueba de Page Designer', () => {
+  test.describe('Desktop 1440x900', () => {
+    test.use(DESKTOP);
+
+    test('TC-B2C79-D-002 · Presentacion T2 en Desktop: 3 banners simultaneos con controles (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-D-002';
+      test.setTimeout(240000);
+
+      // Paso 1 — la página con el componente en T2.
+      const { pag, carrusel } = await abrirEnPaginaPD(page, testData, 'URL_CARRUSEL_QA', T2_CON_INDICADORES,
+        'la página no tiene un Carrusel Banner en variante T2');
+      await carrusel.enfocar();
+      await pag.capturarEvidencia(cp, 1, 'componente T2 en la pagina', { elemento: carrusel.contenedor });
+
+      // Paso 2 — título, texto, banners, controles y Mostrar todo.
+      const cont = carrusel.contenedor;
+      await expect.soft(cont.locator('h1, h2, h3').first(), 'se muestra el título configurado').toBeVisible();
+      await expect.soft(cont.locator('p').first(), 'se muestra el texto configurado').toBeVisible();
+      await expect.soft(carrusel.botonSiguiente, 'se muestran los controles de navegación').toBeVisible();
+      const mostrarTodo = cont.getByRole('link', { name: /mostrar todo/i }).first();
+      await expect.soft(mostrarTodo, 'se muestra el enlace Mostrar todo').toBeVisible();
+      const alin = await cont.evaluate((c) => {
+        const a = [...c.querySelectorAll('a')].find((x) => /mostrar todo/i.test(x.textContent ?? ''));
+        const r = c.getBoundingClientRect();
+        const ra = a?.getBoundingClientRect();
+        return { margenDerecho: ra ? Math.round(r.right - ra.right) : -1, mitad: Math.round(r.width / 2), izquierda: ra ? Math.round(ra.left - r.left) : -1 };
+      });
+      expect.soft(alin.izquierda, 'Mostrar todo va alineado a la derecha').toBeGreaterThan(alin.mitad);
+
+      const banners = await carrusel.banners();
+      const visibles = banners.filter((b) => b.visible >= 0.9).length;
+      const detalle = `visibles: ${visibles}; ancho de cada banner: ${banners[0]?.ancho}px; ${banners.length} configurados`;
+      await pag.capturarEvidencia(cp, 2, `T2 con ${visibles} banner(s) visibles a la vez`, { elemento: cont });
+      expect(visibles, `se muestran 3 banners visibles simultáneamente (${detalle})`).toBe(3);
+
+      await pag.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C79-D-005 · Indicadores del carrusel muestran el slide activo (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-D-005';
+      test.setTimeout(240000);
+
+      // Paso 1 — el componente con indicadores habilitados.
+      const { pag, carrusel } = await abrirEnPaginaPD(page, testData, 'URL_CARRUSEL_QA', T2_CON_INDICADORES,
+        'la página no tiene un Carrusel Banner con indicadores habilitados');
+      await carrusel.enfocar();
+      await carrusel.detenerAutoplay();
+      const n = await carrusel.bulletsIndicadores.count();
+      expect(n, 'el carrusel muestra sus indicadores').toBeGreaterThan(1);
+      const antes = { slide: (await carrusel.configuracion()).indiceActivo, bullet: await carrusel.bulletActivo() };
+      await pag.capturarEvidencia(cp, 1, `indicador activo en el slide ${antes.bullet + 1}`, { elemento: carrusel.contenedor });
+
+      // Paso 2 — avanzar a otro slide.
+      await carrusel.avanzarConControl();
+      await carrusel.avanzarConControl();
+      const despues = { slide: (await carrusel.configuracion()).indiceActivo, bullet: await carrusel.bulletActivo() };
+      await pag.capturarEvidencia(cp, 2, `tras avanzar: indicador en el slide ${despues.bullet + 1}`, { elemento: carrusel.contenedor });
+
+      // Paso 3 — el indicador sigue al slide.
+      expect(despues.slide, 'el carrusel avanzó de slide').not.toBe(antes.slide);
+      expect(despues.bullet, `el indicador activo refleja el slide mostrado (slide ${despues.slide}, indicador ${despues.bullet})`).toBe(despues.slide);
+      expect(despues.bullet, 'el indicador activo cambió').not.toBe(antes.bullet);
+
+      await pag.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C79-D-008 · Componente no se renderiza si se configuran menos de 2 banners (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-D-008';
+      test.setTimeout(240000);
+
+      // Pasos 1 y 2 — la página con el componente configurado con 1 banner.
+      const { pag, cfg } = await abrirEnPaginaPD(page, testData, 'URL_CARRUSEL_QA',
+        (c) => c.banners.length < 2, 'la página no tiene un Carrusel Banner con menos de 2 banners');
+      const comp = pag.componente(cfg.id);
+      await comp.scrollIntoViewIfNeeded().catch(() => undefined);
+      await pag.capturarEvidencia(cp, 2, `zona del componente con ${cfg.banners.length} banner configurado`);
+
+      // Paso 3 — no se renderiza.
+      const alto = await pag.alto(comp);
+      const imgsVisibles = await comp.locator('img').evaluateAll((imgs) =>
+        imgs.filter((i) => i.getBoundingClientRect().height > 0).length);
+      expect(imgsVisibles, 'el componente no muestra ningún banner').toBe(0);
+      expect(alto, `el componente no ocupa espacio en la página (alto ${alto}px)`).toBeLessThanOrEqual(1);
+
+      await pag.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C79-D-009 · Variante de presentacion invalida aplica T1 (Full) como fallback (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-D-009';
+      test.setTimeout(240000);
+      const INVALIDA = 'tx_invalida_qa';
+
+      // Paso 1 — simular la variante inválida. Page Designer solo deja elegir variantes válidas,
+      // así que se reemplaza la variante de un carrusel T2 en la configuración que la página
+      // entrega al navegador (#mobify-data); el componente se dibuja en el cliente con ese valor.
+      await page.route((u) => /\/pages\//.test(u.pathname), async (route) => {
+        if (route.request().resourceType() !== 'document') return route.continue();
+        const r = await route.fetch();
+        const body = (await r.text()).replace(/"variant":"t2_compact"/g, `"variant":"${INVALIDA}"`);
+        const headers = { ...r.headers() };
+        delete headers['content-length'];
+        delete headers['content-encoding'];
+        await route.fulfill({ status: r.status(), headers, body });
+      });
+
+      // Paso 2 — navegar a la página.
+      const { pag, cfg, carrusel } = await abrirEnPaginaPD(page, testData, 'URL_CARRUSEL_QA',
+        (c) => c.variante === INVALIDA, 'no se pudo simular un Carrusel Banner con variante inválida');
+      await carrusel.enfocar();
+      await carrusel.detenerAutoplay();
+      await pag.capturarEvidencia(cp, 2, `componente con variante "${cfg.variante}"`, { elemento: carrusel.contenedor });
+
+      // Paso 3 — se renderiza como T1: un único banner por slide, al ancho completo del componente.
+      const geo = await carrusel.geometria();
+      const banners = await carrusel.banners();
+      const enteros = banners.filter((b) => b.entero);
+      expect(enteros.length, `se muestra un único banner por slide, como T1 (enteros: ${enteros.length})`).toBe(1);
+      expect(enteros[0].ancho, `el banner ocupa el ancho completo del componente (${enteros[0].ancho} de ${geo.ancho})`).toBe(geo.ancho);
+      await pag.capturarEvidencia(cp, 3, 'renderizado como T1 (Full)', { elemento: carrusel.contenedor });
+
+      await pag.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C79-D-011 · Banner sin URL configurada se muestra pero no es clickable (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-D-011';
+      test.setTimeout(240000);
+
+      // Paso 2 — la página con el banner sin URL.
+      const { pag, cfg, carrusel } = await abrirEnPaginaPD(page, testData, 'URL_CARRUSEL_QA',
+        (c) => c.variante === 't1_full' && c.banners.length >= 2 && c.banners.some(sinUrl) && c.banners.some((b) => b.altText.length > 0 && sinUrl(b)),
+        'la página no tiene un Carrusel Banner con un banner sin URL');
+      const i = cfg.banners.findIndex(sinUrl);
+      await carrusel.enfocar();
+      await carrusel.detenerAutoplay();
+      await carrusel.irASlide(i);
+      const slide = carrusel.slides.nth(i);
+      await expect(slide.locator('img').first(), 'el banner sin URL se muestra').toBeVisible();
+      await pag.capturarEvidencia(cp, 2, 'banner sin URL visible', { elemento: carrusel.contenedor });
+
+      // Paso 3 — clic sobre el banner: no redirige.
+      const antes = page.url();
+      expect.soft(await slide.locator('a[href]').count(), 'el banner sin URL no es un enlace').toBe(0);
+      await slide.locator('img').first().click();
+      await page.waitForTimeout(3000);
+      await pag.capturarEvidencia(cp, 3, 'tras el clic sigue en la misma pagina');
+      expect(page.url(), 'el clic no produce ninguna redirección').toBe(antes);
+
+      await pag.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C79-D-013 · Autoplay no configurado (valor por defecto false): el carrusel no rota automaticamente (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-D-013';
+      test.setTimeout(240000);
+
+      // Paso 2 — el carrusel cuyo Autoplay no se configuró (carrusel T1 de prueba, campo intacto).
+      const { pag, carrusel } = await abrirEnPaginaPD(page, testData, 'URL_CARRUSEL_QA', T1_SIN_CONTROLES,
+        'la página no tiene el Carrusel Banner de prueba con el Autoplay sin configurar');
+      await carrusel.enfocar();
+      const antes = (await carrusel.configuracion()).indiceActivo;
+      await pag.capturarEvidencia(cp, 2, 'slide inicial', { elemento: carrusel.contenedor });
+
+      // Paso 3 — esperar 10 s sin interactuar.
+      const rota = await carrusel.msHastaRotar(10000);
+      const despues = await carrusel.configuracion();
+      await pag.capturarEvidencia(cp, 3, 'mismo slide tras 10 s', { elemento: carrusel.contenedor });
+      expect(despues.autoplayActivo, 'el autoplay no está activo').toBe(false);
+      expect(rota, 'el carrusel no rota solo en 10 s').toBeNull();
+      expect(despues.indiceActivo, 'permanece en el mismo slide').toBe(antes);
+
+      await pag.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C79-D-014 · Velocidad de autoplay no configurada: aplica el valor por defecto de 3 segundos (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-D-014';
+      test.setTimeout(240000);
+
+      // Paso 2 — el carrusel con Autoplay activo y la velocidad sin configurar.
+      const { pag, carrusel } = await abrirEnPaginaPD(page, testData, 'URL_CARRUSEL_QA', T4_SIN_INDICADORES_CON_AUTOPLAY,
+        'la página no tiene un Carrusel Banner con Autoplay activo y la velocidad sin configurar');
+      await carrusel.enfocar();
+      await pag.capturarEvidencia(cp, 2, 'carrusel con autoplay activo', { elemento: carrusel.contenedor });
+
+      // Paso 3 — medir el intervalo entre dos rotaciones automáticas (la primera puede arrancar
+      // a mitad de un ciclo, así que se cronometra la siguiente).
+      const primera = await carrusel.msHastaRotar(15000);
+      expect(primera, 'el carrusel rota automáticamente').not.toBeNull();
+      const intervalo = await carrusel.msHastaRotar(15000);
+      await pag.capturarEvidencia(cp, 3, `rotacion automatica cada ${intervalo} ms`, { elemento: carrusel.contenedor });
+      expect(intervalo, 'el carrusel sigue rotando').not.toBeNull();
+      expect(intervalo!, `rota cada ~3 s, el valor por defecto (medido: ${intervalo} ms)`).toBeGreaterThanOrEqual(2500);
+      expect(intervalo!, `rota cada ~3 s, el valor por defecto (medido: ${intervalo} ms)`).toBeLessThanOrEqual(4000);
+
+      await pag.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C79-D-015 · Mostrar indicadores = false: los indicadores no se muestran (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-D-015';
+      test.setTimeout(240000);
+
+      // Paso 2 — el carrusel con Mostrar indicadores = false.
+      const { pag, carrusel } = await abrirEnPaginaPD(page, testData, 'URL_CARRUSEL_QA', T4_SIN_INDICADORES_CON_AUTOPLAY,
+        'la página no tiene un Carrusel Banner con Mostrar indicadores = false');
+      await carrusel.enfocar();
+      await pag.capturarEvidencia(cp, 2, 'componente con indicadores desactivados', { elemento: carrusel.contenedor });
+
+      // Paso 3 — sin indicadores.
+      const visibles = await carrusel.bulletsIndicadores.evaluateAll((bs) =>
+        bs.filter((b) => b.getBoundingClientRect().width > 0).length);
+      expect(visibles, 'no se muestran indicadores del slide activo').toBe(0);
+
+      await pag.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C79-D-016 · Mostrar controles de navegacion = false: los controles no se muestran en Desktop (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-D-016';
+      test.setTimeout(240000);
+
+      // Paso 2 — el carrusel con Mostrar controles de navegación = false.
+      const { pag, carrusel } = await abrirEnPaginaPD(page, testData, 'URL_CARRUSEL_QA', T1_SIN_CONTROLES,
+        'la página no tiene un Carrusel Banner con Mostrar controles de navegación = false');
+      await carrusel.enfocar();
+      await pag.capturarEvidencia(cp, 2, 'componente con controles desactivados', { elemento: carrusel.contenedor });
+
+      // Paso 3 — ni flechas ni slide-bar.
+      const flechas = carrusel.contenedor.getByRole('button', { name: /anterior|siguiente|prev|next/i });
+      expect.soft(await flechas.count(), 'no se muestran flechas de navegación').toBe(0);
+      expect(await carrusel.slideBarVisible(), 'no se muestra la slide-bar de navegación').toBe(false);
+
+      await pag.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C79-D-018 · Hacer clic en un banner de T2 redirige a la URL configurada (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-D-018';
+      test.setTimeout(240000);
+      await clicEnBannerConUrl(page, testData, cp, 'URL_CON_BANNER_T2', T2_CON_URL, 'T2');
+    });
+
+    test('TC-B2C79-D-019 · Hacer clic en un banner de T4 redirige a la URL configurada (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-D-019';
+      test.setTimeout(240000);
+      await clicEnBannerConUrl(page, testData, cp, 'URL_CON_BANNER_T4', T4_CON_URL, 'T4');
+    });
+  });
+
+  test.describe('Mobile 390x844 (TC de Desktop con viewport Mobile)', () => {
+    test.use(MOBILE);
+
+    test('TC-B2C79-D-012 · Imagen banner Mobile no configurada: fallback a la imagen Desktop en viewport Mobile (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-D-012';
+      test.setTimeout(240000);
+
+      // Paso 2 — la página en Mobile, con el banner que tiene imagen Desktop y no Mobile.
+      const { pag, cfg, carrusel } = await abrirEnPaginaPD(page, testData, 'URL_CARRUSEL_QA',
+        (c) => c.variante === 't1_full' && c.banners.length >= 2 && c.banners.some((b) => b.tieneImagen && !b.tieneImagenMobile && b.altText.length > 0),
+        'la página no tiene un Carrusel Banner con un banner sin imagen Mobile');
+      const i = cfg.banners.findIndex((b) => b.tieneImagen && !b.tieneImagenMobile && b.altText.length > 0);
+      await carrusel.enfocar();
+      await carrusel.detenerAutoplay();
+      await carrusel.irASlide(i);
+      await pag.capturarEvidencia(cp, 2, 'banner sin imagen Mobile en viewport Mobile', { elemento: carrusel.contenedor });
+
+      // Paso 3 — muestra la imagen Desktop.
+      const img = carrusel.slides.nth(i).locator('img').first();
+      await expect(img, 'el banner muestra una imagen').toBeVisible();
+      const cargada = await img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0);
+      const archivo = (await carrusel.archivosDeImagen())[i];
+      expect(cargada, 'la imagen del banner carga').toBe(true);
+      expect(archivo, `el banner usa la imagen Desktop (${cfg.banners[i].archivoImagen}) como fallback`).toBe(cfg.banners[i].archivoImagen);
+
+      await pag.capturarEvidencia(cp);
+    });
+  });
+
+  test.describe('Mobile 390x844', () => {
+    test.use(MOBILE);
+
+    test('TC-B2C79-M-002 · Presentacion T2 en Mobile: 1 banner + parcial (Mobile)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-M-002';
+      test.setTimeout(240000);
+
+      // Paso 1 — la página con el componente en T2.
+      const { pag, carrusel } = await abrirEnPaginaPD(page, testData, 'URL_CARRUSEL_QA', T2_CON_INDICADORES,
+        'la página no tiene un Carrusel Banner en variante T2');
+      await carrusel.enfocar();
+      await carrusel.detenerAutoplay();
+
+      // Paso 2 — 1 banner completo y el siguiente asomando.
+      const banners = await carrusel.banners();
+      const enteros = banners.filter((b) => b.entero).length;
+      const asoman = banners.filter((b) => b.asoma).length;
+      await pag.capturarEvidencia(cp, 2, `T2 en Mobile: ${enteros} entero y ${asoman - enteros} asomando`, { elemento: carrusel.contenedor });
+      expect(enteros, 'se muestra 1 banner completo').toBe(1);
+      expect(asoman, 'se muestra una porción (peek) del siguiente banner').toBe(2);
+
+      await pag.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C79-M-005 · Tocar en un banner de T2 redirige a la URL configurada (Mobile)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-M-005';
+      test.setTimeout(240000);
+      await clicEnBannerConUrl(page, testData, cp, 'URL_CON_BANNER_T2', T2_CON_URL, 'T2');
+    });
+
+    test('TC-B2C79-M-006 · Tocar en un banner de T4 redirige a la URL configurada (Mobile)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C79-M-006';
+      test.setTimeout(240000);
+      await clicEnBannerConUrl(page, testData, cp, 'URL_CON_BANNER_T4', T4_CON_URL, 'T4');
+    });
+  });
+});
+
+/** Pasos comunes de D-018/D-019/M-005/M-006: clic (o toque) en un banner con URL y verificar el destino. */
+async function clicEnBannerConUrl(
+  page: Page,
+  testData: LoadedTestData,
+  cp: string,
+  tok: string,
+  criterio: CriterioPD,
+  variante: string,
+) {
+  // Paso 1 — la página con el componente en la variante.
+  const { pag, cfg, carrusel } = await abrirEnPaginaPD(page, testData, tok, criterio,
+    `la página no tiene un Carrusel Banner ${variante} con un banner con URL configurada`);
+  const i = cfg.banners.findIndex((b) => !sinUrl(b));
+  const esperado = new URL(cfg.banners[i].ctaUrl);
+  await carrusel.enfocar();
+  await carrusel.detenerAutoplay();
+  await carrusel.irASlide(i);
+  await pag.capturarEvidencia(cp, 1, `componente ${variante}`, { elemento: carrusel.contenedor });
+
+  // Paso 2 — clic sobre el banner.
+  await carrusel.slides.nth(i).locator('a').first().click();
+  await page.waitForLoadState('domcontentloaded');
+  await page.waitForTimeout(2500);
+  await pag.capturarEvidencia(cp, 2, 'destino tras el clic');
+
+  // Paso 3 — redirigió a la URL configurada del banner.
+  expect(new URL(page.url()).pathname, `redirige a la URL configurada del banner (${esperado.pathname})`).toBe(esperado.pathname);
+  await expect(page.locator('main').getByRole('heading').first(), 'el destino carga su contenido').toBeVisible({ timeout: 30000 });
+  await pag.capturarEvidencia(cp, 3, 'destino cargado');
+  await pag.capturarEvidencia(cp);
+}

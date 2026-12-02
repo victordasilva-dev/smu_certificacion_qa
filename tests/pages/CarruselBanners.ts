@@ -34,9 +34,15 @@ export interface Banner {
  * dos que hay (0 = la variante full-width de arriba, 1 = la de banners altos con título).
  */
 export class CarruselBanners {
+  /**
+   * @param componenteId Si se da, el carrusel se ancla al `div.component[id]` de Page Designer en
+   *   vez de al índice entre los carruseles del Home. Es lo que usan las páginas de prueba, donde
+   *   conviven varios Carrusel Banner y cada uno está configurado en un estado distinto.
+   */
   constructor(
     private readonly page: Page,
     private readonly indice = 0,
+    private readonly componenteId?: string,
   ) {}
 
   /** Todos los Swipers del main, sin filtrar. El filtro de banners se aplica dentro del POM. */
@@ -52,7 +58,76 @@ export class CarruselBanners {
    * índice real se resuelve en el DOM y se marca con un atributo para poder apuntarle después.
    */
   get root(): Locator {
+    if (this.componenteId) {
+      return this.page.locator(`main div.component[id="${this.componenteId}"] .swiper`).first();
+    }
     return this.page.locator(`[data-qa-banners="${this.indice}"]`);
+  }
+
+  /** Los bullets de los indicadores (dots). */
+  get bulletsIndicadores(): Locator {
+    return this.root.locator('.swiper-pagination-bullet');
+  }
+
+  /** Índice del bullet marcado como activo, o -1 si no hay ninguno. */
+  async bulletActivo(): Promise<number> {
+    return this.root.evaluate((el) =>
+      [...el.querySelectorAll('.swiper-pagination-bullet')].findIndex((b) =>
+        b.classList.contains('swiper-pagination-bullet-active'),
+      ),
+    );
+  }
+
+  /** ¿La slide-bar se ve? (existe, con display/visibility/opacidad que la muestran y con ancho). */
+  async slideBarVisible(): Promise<boolean> {
+    return this.root.evaluate((el) => {
+      const sb = el.querySelector('.swiper-scrollbar') as HTMLElement | null;
+      if (!sb) return false;
+      const cs = getComputedStyle(sb);
+      const r = sb.getBoundingClientRect();
+      return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) > 0 && r.width > 0;
+    });
+  }
+
+  /** Lleva el carrusel al slide indicado (sin animación), para poder actuar sobre ese banner. */
+  async irASlide(indice: number): Promise<void> {
+    await this.root.evaluate((el, i) => {
+      (el as HTMLElement & { swiper?: any }).swiper?.slideTo(i, 0);
+    }, indice);
+    await this.page.waitForTimeout(800);
+  }
+
+  /**
+   * Cronometra la primera rotación automática: ms desde ahora hasta que cambia el slide activo,
+   * o `null` si no cambió dentro de `maxMs`.
+   */
+  async msHastaRotar(maxMs: number): Promise<number | null> {
+    return this.root.evaluate(
+      (el, max) =>
+        new Promise<number | null>((resolve) => {
+          const sw = (el as HTMLElement & { swiper?: any }).swiper;
+          if (!sw) return resolve(null);
+          const inicial = sw.activeIndex;
+          const t0 = performance.now();
+          const tick = () => {
+            if (sw.activeIndex !== inicial) return resolve(Math.round(performance.now() - t0));
+            if (performance.now() - t0 > max) return resolve(null);
+            setTimeout(tick, 100);
+          };
+          tick();
+        }),
+      maxMs,
+    );
+  }
+
+  /** Nombre de archivo de la imagen que el navegador eligió para cada banner (srcset incluido). */
+  async archivosDeImagen(): Promise<string[]> {
+    return this.root.evaluate((el) =>
+      [...el.querySelectorAll(':scope > .swiper-wrapper > .swiper-slide')].map((s) => {
+        const i = s.querySelector('img') as HTMLImageElement | null;
+        return (i?.currentSrc || i?.src || '').split('/').pop()?.split('?')[0] ?? '';
+      }),
+    );
   }
 
   /**
@@ -99,6 +174,7 @@ export class CarruselBanners {
 
   /** El bloque que envuelve al carrusel, donde viven el título y el enlace "Mostrar todo". */
   get contenedor(): Locator {
+    if (this.componenteId) return this.page.locator(`main div.component[id="${this.componenteId}"]`);
     return this.root.locator(
       'xpath=ancestor::div[.//a[contains(translate(., "MOSTRAR", "mostrar"), "ostrar todo")]][1]',
     );

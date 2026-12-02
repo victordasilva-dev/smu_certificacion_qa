@@ -1,6 +1,7 @@
 import { Page } from '@playwright/test';
 import { test, expect, token } from './support/fixtures';
-import { DESKTOP } from './support/viewports';
+import { DESKTOP, MOBILE } from './support/viewports';
+import { exigir } from './support/precondicion';
 import { ListadoProductos } from './pages/ListadoProductos';
 import { PanelFiltros } from './pages/PanelFiltros';
 
@@ -8,10 +9,8 @@ import { PanelFiltros } from './pages/PanelFiltros';
  * B2C-98 — Filtros "Marca", "Tipo de envase" y "Formato" del panel de filtros.
  *
  * Están aquí los 10 TC de la planilla que se pudieron ejecutar con la data que declaran. Los
- * otros cuatro —D-001, D-007, D-008 y D-013— quedaron `Bloqueado` antes de generar su `test()`,
- * los cuatro por lo mismo: necesitan los dropdowns **Tipo de envase** y **Formato**, y el único
- * contexto que la planilla declara (`{SRP_URL}`, la búsqueda "carne") no tiene ningún producto
- * con esos atributos.
+ * otros cuatro —D-001, D-007, D-008 y D-013— no tienen `test()`: el equipo los lleva a mano (la
+ * planilla los da por Aprobado sin una corrida automatizada). No re-automatizarlos.
  *
  * Y eso **no es un defecto del front**, que es la conclusión fácil al ver el panel: la respuesta
  * de `product-search` para ese contexto sí trae los refinements `c_tipoEnvase` y `c_formato`,
@@ -511,5 +510,335 @@ test.describe('B2C-98 — Filtros Marca, Tipo de envase y Formato', () => {
 
       await listado.capturarEvidencia(cp);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// SP1 (2026-11-22): los pares Mobile M-001..M-016 y los Desktop agregados por revisión
+// (D-015..D-019, D-024, D-027, D-028). A diferencia del bloque anterior, estos TC declaran su
+// contexto ({PLP_FILTROS_URL}, Leches blancas) y los valores a usar ({MARCA_A}, {ENVASE_A}…):
+// cada caso usa SOLO los tokens de su fila. Una función por tipo de caso, compartida por Desktop
+// y Mobile.
+// ---------------------------------------------------------------------------------------------
+
+type Datos = Parameters<typeof token>[0];
+const ENVASE = /^tipo de envase/i;
+const FORMATO = /^formato/i;
+const SECCION = { marca: MARCA, envase: ENVASE, formato: FORMATO } as const;
+type Seccion = keyof typeof SECCION;
+
+function tok(testData: Datos, nombre: string): string {
+  const v = token(testData, nombre);
+  exigir(v, `el token {${nombre}} no tiene valor en el Excel de data`);
+  return v;
+}
+
+function ruta(url: string): string {
+  const u = new URL(url);
+  return `${u.pathname.slice(1)}${u.search}`;
+}
+
+async function abrirContexto(page: Page, testData: Datos, tokenUrl = 'PLP_FILTROS_URL'): Promise<ListadoProductos> {
+  const listado = new ListadoProductos(page, ruta(tok(testData, tokenUrl)));
+  await listado.goto();
+  return listado;
+}
+
+/** Precondición común: la sección tiene más de 5 opciones (el propio "Ver todas" lo indica). */
+async function exigirMasDeCinco(panel: PanelFiltros, s: Seccion): Promise<void> {
+  await panel.expandirSeccion(SECCION[s]);
+  exigir(await panel.hayVerTodas(SECCION[s]), `la sección "${s}" del contexto no tiene más de 5 opciones (sin "Ver todas")`);
+}
+
+async function casoColapsados(page: Page, testData: Datos, cp: string): Promise<void> {
+  const listado = await abrirContexto(page, testData);
+  const panel = await listado.abrirPanelDeFiltros();
+  await listado.capturarEvidencia(cp, 2, 'panel de filtros abierto', { elemento: panel.root });
+  const secciones = await panel.estadoDeLasSecciones();
+  for (const [nombre, re] of [['Marca', MARCA], ['Tipo de envase', ENVASE], ['Formato', FORMATO]] as const) {
+    const s = secciones.find((x) => re.test(x.nombre));
+    expect(s, `el dropdown "${nombre}" está en "Aplica tus filtros"`).toBeTruthy();
+    expect(s!.expandida, `"${nombre}" arranca colapsado`).toBe(false);
+    expect(s!.flecha, `"${nombre}" muestra la flecha hacia abajo`).toBe('abajo');
+  }
+  await listado.capturarEvidencia(cp, 3, 'Marca, Tipo de envase y Formato colapsados', { elemento: panel.root });
+  await listado.capturarEvidencia(cp);
+}
+
+async function casoEstructuraConVerTodas(page: Page, testData: Datos, cp: string, secciones: Seccion[]): Promise<void> {
+  const listado = await abrirContexto(page, testData);
+  const panel = await listado.abrirPanelDeFiltros();
+  let paso = 3;
+  for (const s of secciones) {
+    await exigirMasDeCinco(panel, s);
+    await listado.capturarEvidencia(cp, paso++, `dropdown ${s} expandido`, { elemento: panel.contenedorDe(SECCION[s]) });
+    if (s === 'marca') {
+      expect(await panel.placeholderDelBuscador(MARCA), 'el placeholder del buscador interno').toBe('Buscar marca...');
+    }
+    const casillas = await panel.estadoDeCasillas(SECCION[s]);
+    expect(casillas.length, `${s}: opciones mostradas antes de "Ver todas"`).toBe(5);
+    expect(casillas.map((c) => c.etiqueta), `${s}: las 5 opciones en orden alfabético`).toEqual(ordenAlfabetico(casillas.map((c) => c.etiqueta)));
+    for (const c of casillas) expect(c.etiqueta, `${s}: cada opción con su nombre`).not.toBe('');
+    expect(await panel.hayVerTodas(SECCION[s]), `${s}: el link "Ver todas"`).toBe(true);
+  }
+  await listado.capturarEvidencia(cp);
+}
+
+async function casoSeleccionadaVisibleEnBusqueda(page: Page, testData: Datos, cp: string): Promise<void> {
+  const marca = tok(testData, 'MARCA_A');
+  const texto = tok(testData, 'TEXTO_BUSQUEDA_MARCA');
+  exigir(!normalizar(marca).includes(normalizar(texto)), `{TEXTO_BUSQUEDA_MARCA}="${texto}" coincide con {MARCA_A}="${marca}" y el caso pide que no coincida`);
+  const listado = await abrirContexto(page, testData);
+  const panel = await listado.abrirPanelDeFiltros();
+  await exigirMasDeCinco(panel, 'marca');
+  if (await panel.hayVerTodas(MARCA)) await panel.clicVerTodas(MARCA);
+  await alternarExacta(panel, 'marca', marca);
+  await listado.capturarEvidencia(cp, 3, `${marca} marcada`, { elemento: panel.contenedorDe(MARCA) });
+  await panel.buscarEn(MARCA, texto);
+  await listado.capturarEvidencia(cp, 4, `busqueda "${texto}"`, { elemento: panel.contenedorDe(MARCA) });
+  const estado = await panel.estadoDeCasillas(MARCA);
+  expect(estado.find((c) => c.etiqueta === marca)?.marcada, `${marca} sigue visible y marcada`).toBe(true);
+  const resto = estado.filter((c) => c.etiqueta !== marca);
+  expect(resto.length, 'la búsqueda devuelve coincidencias').toBeGreaterThan(0);
+  for (const c of resto) expect(normalizar(c.etiqueta), `${c.etiqueta} coincide con "${texto}"`).toContain(normalizar(texto));
+  await listado.capturarEvidencia(cp);
+}
+
+async function casoVacioRestaura(page: Page, testData: Datos, cp: string): Promise<void> {
+  const texto = tok(testData, 'TEXTO_BUSQUEDA_MARCA');
+  const listado = await abrirContexto(page, testData);
+  const panel = await listado.abrirPanelDeFiltros();
+  await exigirMasDeCinco(panel, 'marca');
+  const todas = await todasLasMarcas(panel);
+  await panel.buscarEn(MARCA, texto);
+  const filtradas = await panel.etiquetasDeCasillas(MARCA);
+  await listado.capturarEvidencia(cp, 4, `listado con la busqueda "${texto}"`, { elemento: panel.contenedorDe(MARCA) });
+  expect(filtradas.length, 'la búsqueda acotó el listado').toBeLessThan(todas.length);
+  await panel.buscarEn(MARCA, '');
+  await listado.capturarEvidencia(cp, 5, 'campo vacio', { elemento: panel.contenedorDe(MARCA) });
+  if (await panel.hayVerTodas(MARCA)) await panel.clicVerTodas(MARCA);
+  expect(ordenAlfabetico(await panel.etiquetasDeCasillas(MARCA)), 'vuelven todas las marcas del contexto').toEqual(ordenAlfabetico(todas));
+  await listado.capturarEvidencia(cp);
+}
+
+async function casoSinCoincidencias(page: Page, testData: Datos, cp: string): Promise<void> {
+  const texto = tok(testData, 'TEXTO_SIN_COINCIDENCIA');
+  const listado = await abrirContexto(page, testData);
+  const panel = await listado.abrirPanelDeFiltros();
+  await exigirMasDeCinco(panel, 'marca');
+  const todas = await todasLasMarcas(panel);
+  exigir(!todas.some((m) => normalizar(m).includes(normalizar(texto))), `{TEXTO_SIN_COINCIDENCIA}="${texto}" sí coincide con una marca del contexto`);
+  await panel.buscarEn(MARCA, texto);
+  await listado.capturarEvidencia(cp, 4, `busqueda "${texto}" sin coincidencias`, { elemento: panel.contenedorDe(MARCA) });
+  expect(await panel.etiquetasDeCasillas(MARCA), 'el listado no muestra marcas').toEqual([]);
+  await expect(panel.contenedorDe(MARCA).getByText(/no se encontraron resultados/i), 'el mensaje "No se encontraron resultados"').toBeVisible();
+  await listado.capturarEvidencia(cp);
+}
+
+async function casoCincoSinVerTodas(page: Page, testData: Datos, cp: string): Promise<void> {
+  const nombre = tok(testData, 'FILTRO_CINCO_OPCIONES');
+  const listado = await abrirContexto(page, testData, 'PLP_CINCO_OPCIONES');
+  const panel = await listado.abrirPanelDeFiltros();
+  const secciones = await panel.estadoDeLasSecciones();
+  const s = secciones.find((x) => normalizar(x.nombre) === normalizar(nombre));
+  exigir(s, `{FILTRO_CINCO_OPCIONES}="${nombre}" no es el nombre de un dropdown del panel`);
+  await panel.expandirSeccion(s.nombre);
+  const opciones = await panel.etiquetasDeCasillas(s.nombre);
+  exigir(opciones.length === 5, `el dropdown "${s.nombre}" de {PLP_CINCO_OPCIONES} tiene ${opciones.length} opciones, no 5`);
+  await listado.capturarEvidencia(cp, 3, `dropdown ${s.nombre} con 5 opciones`, { elemento: panel.contenedorDe(s.nombre) });
+  expect(opciones, 'las 5 opciones en orden alfabético').toEqual(ordenAlfabetico(opciones));
+  expect(await panel.hayVerTodas(s.nombre), 'no se muestra "Ver todas"').toBe(false);
+  await listado.capturarEvidencia(cp);
+}
+
+async function casoVerTodas(page: Page, testData: Datos, cp: string, s: Seccion): Promise<void> {
+  const listado = await abrirContexto(page, testData);
+  const panel = await listado.abrirPanelDeFiltros();
+  await exigirMasDeCinco(panel, s);
+  const iniciales = await panel.etiquetasDeCasillas(SECCION[s]);
+  await listado.capturarEvidencia(cp, 3, `${s} con el listado inicial`, { elemento: panel.contenedorDe(SECCION[s]) });
+  await panel.clicVerTodas(SECCION[s]);
+  const completas = await panel.etiquetasDeCasillas(SECCION[s]);
+  await listado.capturarEvidencia(cp, 4, `${s}: todas las opciones`, { elemento: panel.contenedorDe(SECCION[s]) });
+  expect(completas.length, 'se muestran más opciones que al inicio').toBeGreaterThan(iniciales.length);
+  expect(completas, 'conserva las opciones iniciales').toEqual(expect.arrayContaining(iniciales));
+  expect(completas, 'todas en orden alfabético').toEqual(ordenAlfabetico(completas));
+  await listado.capturarEvidencia(cp);
+}
+
+async function casoSeleccionUno(page: Page, testData: Datos, cp: string): Promise<void> {
+  const marca = tok(testData, 'MARCA_A');
+  const listado = await abrirContexto(page, testData);
+  const total = await listado.conteoDeclarado();
+  const panel = await listado.abrirPanelDeFiltros();
+  await exigirMasDeCinco(panel, 'marca');
+  if (await panel.hayVerTodas(MARCA)) await panel.clicVerTodas(MARCA);
+  await alternarExacta(panel, 'marca', marca);
+  const conteo = await panel.conteoDelBoton();
+  await listado.capturarEvidencia(cp, 4, `${marca} marcada`, { elemento: panel.root });
+  expect((await panel.estadoDeCasillas(MARCA)).find((c) => c.etiqueta === marca)?.marcada, 'el checkbox queda marcado').toBe(true);
+  expect(await panel.textosDeChips(), `el chip de ${marca}`).toEqual([marca]);
+  expect(await panel.badgeDe(MARCA), 'el badge de Marca muestra 1').toBe(1);
+  expect(conteo, 'el conteo del botón').not.toBeNull();
+  if (total !== null) expect(conteo as number, 'el conteo responde a la marca').toBeLessThan(total);
+  // "La cantidad de productos de {MARCA_A}": se aplica y se cuenta lo que queda.
+  await panel.aplicar();
+  await listado.waitUntilReady();
+  const marcas = await listado.marcas();
+  await listado.capturarEvidencia(cp, 5, `productos de ${marca}`);
+  expect(marcas.filter((m) => m !== marca), `productos que no son de ${marca}`).toEqual([]);
+  expect(await listado.conteoDeclarado(), `el conteo era la cantidad de productos de ${marca}`).toBe(conteo);
+  await listado.capturarEvidencia(cp);
+}
+
+/**
+ * Marca o desmarca una opción por su nombre EXACTO, con el listado completo a la vista. El
+ * `hasText` de un locator es por subcadena ("Pack" encuentra "Multipack"), y cada recálculo vuelve
+ * a mostrar solo 5 opciones: sin las dos cosas, el clic cae en otra opción.
+ */
+async function alternarExacta(panel: PanelFiltros, s: Seccion, etiqueta: string): Promise<void> {
+  await panel.expandirSeccion(SECCION[s]);
+  if (await panel.hayVerTodas(SECCION[s])) await panel.clicVerTodas(SECCION[s]);
+  await panel.alternarCasilla(SECCION[s], new RegExp('^\\s*' + etiqueta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$'));
+}
+
+async function casoSeleccionDos(page: Page, testData: Datos, cp: string, s: Seccion, tA: string, tB: string): Promise<void> {
+  const a = tok(testData, tA);
+  const b = tok(testData, tB);
+  const listado = await abrirContexto(page, testData);
+  const panel = await listado.abrirPanelDeFiltros();
+  await panel.expandirSeccion(SECCION[s]);
+  if (await panel.hayVerTodas(SECCION[s])) await panel.clicVerTodas(SECCION[s]);
+  const opciones = await panel.etiquetasDeCasillas(SECCION[s]);
+  exigir(opciones.includes(a) && opciones.includes(b), `{${tA}}="${a}" o {${tB}}="${b}" no están entre las opciones de ${s} (${opciones.join(', ')})`);
+  await alternarExacta(panel, s, a);
+  const soloA = await panel.conteoDelBoton();
+  await alternarExacta(panel, s, a);
+  await alternarExacta(panel, s, b);
+  const soloB = await panel.conteoDelBoton();
+  await alternarExacta(panel, s, a);
+  const ambos = await panel.conteoDelBoton();
+  // Cada recálculo vuelve a mostrar solo 5 opciones: se despliegan todas para leer el estado de
+  // las dos elegidas aunque alguna quede después de la quinta en orden alfabético.
+  if (await panel.hayVerTodas(SECCION[s])) await panel.clicVerTodas(SECCION[s]);
+  await listado.capturarEvidencia(cp, 4, `${a} y ${b} marcadas`, { elemento: panel.root });
+  const estado = await panel.estadoDeCasillas(SECCION[s]);
+  expect(estado.find((c) => c.etiqueta === a)?.marcada, `${a} marcada`).toBe(true);
+  expect(estado.find((c) => c.etiqueta === b)?.marcada, `${b} marcada`).toBe(true);
+  expect((await panel.textosDeChips()).sort(), 'un chip por cada opción').toEqual([a, b].sort());
+  expect(await panel.badgeDe(SECCION[s]), `el badge de ${s} muestra 2`).toBe(2);
+  expect(ambos, `el conteo es la cantidad de productos con ${a} o ${b}`).toBe((soloA as number) + (soloB as number));
+  await listado.capturarEvidencia(cp);
+}
+
+async function casoDeseleccion(page: Page, testData: Datos, cp: string): Promise<void> {
+  const a = tok(testData, 'MARCA_A');
+  const b = tok(testData, 'MARCA_B');
+  const listado = await abrirContexto(page, testData);
+  const panel = await listado.abrirPanelDeFiltros();
+  await exigirMasDeCinco(panel, 'marca');
+  await panel.clicVerTodas(MARCA);
+  await alternarExacta(panel, 'marca', a);
+  const soloA = await panel.conteoDelBoton();
+  await alternarExacta(panel, 'marca', b);
+  await listado.capturarEvidencia(cp, 3, `${a} y ${b} marcadas`, { elemento: panel.root });
+  await alternarExacta(panel, 'marca', b);
+  await listado.capturarEvidencia(cp, 4, `${b} desmarcada`, { elemento: panel.root });
+  expect((await panel.estadoDeCasillas(MARCA)).find((c) => c.etiqueta === b)?.marcada, `${b} queda desmarcada`).toBe(false);
+  const chips = await panel.textosDeChips();
+  expect(chips, `el chip de ${b} desaparece`).not.toContain(b);
+  expect(chips, `el chip de ${a} se mantiene`).toContain(a);
+  expect(await panel.conteoDelBoton(), `el conteo baja a la cantidad de productos de ${a}`).toBe(soloA);
+  await listado.capturarEvidencia(cp);
+}
+
+async function casoDeseleccionUltimo(page: Page, testData: Datos, cp: string): Promise<void> {
+  const a = tok(testData, 'MARCA_A');
+  const listado = await abrirContexto(page, testData);
+  const panel = await listado.abrirPanelDeFiltros();
+  const inicial = await panel.conteoDelBoton();
+  await listado.capturarEvidencia(cp, 3, 'conteo inicial sin filtros', { elemento: panel.root });
+  await exigirMasDeCinco(panel, 'marca');
+  await panel.clicVerTodas(MARCA);
+  await alternarExacta(panel, 'marca', a);
+  await listado.capturarEvidencia(cp, 4, `${a} marcada`, { elemento: panel.root });
+  await alternarExacta(panel, 'marca', a);
+  await listado.capturarEvidencia(cp, 5, `${a} desmarcada`, { elemento: panel.root });
+  expect((await panel.estadoDeCasillas(MARCA)).find((c) => c.etiqueta === a)?.marcada, `${a} queda desmarcada`).toBe(false);
+  expect(await panel.textosDeChips(), '"Filtros aplicados" sin chips').toEqual([]);
+  expect(await panel.conteoDelBoton(), 'el conteo vuelve al inicial').toBe(inicial);
+  await listado.capturarEvidencia(cp);
+}
+
+async function casoCombinados(page: Page, testData: Datos, cp: string): Promise<void> {
+  const m = tok(testData, 'MARCA_A');
+  const e = tok(testData, 'ENVASE_A');
+  const f = tok(testData, 'FORMATO_A');
+  const listado = await abrirContexto(page, testData);
+  const panel = await listado.abrirPanelDeFiltros();
+  await exigirMasDeCinco(panel, 'marca');
+  await panel.clicVerTodas(MARCA);
+  await alternarExacta(panel, 'marca', m);
+  const soloMarca = await panel.conteoDelBoton();
+  await panel.expandirSeccion(ENVASE);
+  const envases = await panel.etiquetasDeCasillas(ENVASE);
+  exigir(envases.includes(e), `con ${m} marcada, {ENVASE_A}="${e}" no está disponible en Tipo de envase (hay: ${envases.join(', ') || 'ninguno'})`);
+  await alternarExacta(panel, 'envase', e);
+  await panel.expandirSeccion(FORMATO);
+  const formatos = await panel.etiquetasDeCasillas(FORMATO);
+  exigir(formatos.includes(f), `con ${m} + ${e} marcados, {FORMATO_A}="${f}" no está disponible en Formato (hay: ${formatos.join(', ') || 'ninguno'})`);
+  await alternarExacta(panel, 'formato', f);
+  const conteo = await panel.conteoDelBoton();
+  await listado.capturarEvidencia(cp, 4, `${m} + ${e} + ${f}`, { elemento: panel.root });
+  exigir(conteo !== null && conteo > 0, `no hay productos de ${m} con envase ${e} y formato ${f} en el contexto`);
+  await panel.aplicar();
+  await listado.waitUntilReady();
+  await listado.capturarEvidencia(cp, 5, 'listado con los tres filtros');
+  expect(await panel.estaAbierto(), 'el panel se cierra').toBe(false);
+  const marcas = await listado.marcas();
+  expect(marcas.length, 'el listado trae productos').toBeGreaterThan(0);
+  expect(marcas.filter((x) => x !== m), `productos que no son de ${m}`).toEqual([]);
+  // Envase y formato no se ven en la tarjeta: se comprueba que los tres refine viajan juntos y
+  // que el resultado no excede al de la marca sola (AND).
+  const refine = new URL(page.url()).searchParams.getAll('refine').join('&');
+  expect(refine, 'el filtro de marca aplicado').toMatch(/brand/);
+  expect(refine, 'el filtro de envase aplicado').toMatch(/envase/i);
+  expect(refine, 'el filtro de formato aplicado').toMatch(/formato/i);
+  expect(conteo as number, 'el resultado no excede al de la marca sola').toBeLessThanOrEqual(soloMarca as number);
+  expect(await listado.conteoDeclarado(), 'el encabezado coincide con el botón').toBe(conteo);
+  await listado.capturarEvidencia(cp);
+}
+
+test.describe('B2C-98 — SP1 en {PLP_FILTROS_URL}', () => {
+  test.describe('Desktop 1440x900', () => {
+    test.use(DESKTOP);
+    test('TC-B2C98-D-015 · Ver todas las opciones de Tipo de envase (Desktop)', async ({ page, testData }) => { await casoVerTodas(page, testData, 'TC-B2C98-D-015', 'envase'); });
+    test('TC-B2C98-D-016 · Ver todas las opciones de Formato (Desktop)', async ({ page, testData }) => { await casoVerTodas(page, testData, 'TC-B2C98-D-016', 'formato'); });
+    test('TC-B2C98-D-017 · Seleccion multiple de marcas (Desktop)', async ({ page, testData }) => { await casoSeleccionDos(page, testData, 'TC-B2C98-D-017', 'marca', 'MARCA_A', 'MARCA_B'); });
+    test('TC-B2C98-D-018 · Seleccion multiple de Tipo de envase (Desktop)', async ({ page, testData }) => { await casoSeleccionDos(page, testData, 'TC-B2C98-D-018', 'envase', 'ENVASE_A', 'ENVASE_B'); });
+    test('TC-B2C98-D-019 · Seleccion multiple de Formato (Desktop)', async ({ page, testData }) => { await casoSeleccionDos(page, testData, 'TC-B2C98-D-019', 'formato', 'FORMATO_A', 'FORMATO_B'); });
+    test('TC-B2C98-D-024 · Deseleccion del ultimo filtro seleccionado (Desktop)', async ({ page, testData }) => { await casoDeseleccionUltimo(page, testData, 'TC-B2C98-D-024'); });
+    test('TC-B2C98-D-027 · Dropdown con 5 opciones o menos no muestra Ver todas (Desktop)', async ({ page, testData }) => { await casoCincoSinVerTodas(page, testData, 'TC-B2C98-D-027'); });
+    test('TC-B2C98-D-028 · Busqueda de marca sin coincidencias muestra No se encontraron resultados (Desktop)', async ({ page, testData }) => { await casoSinCoincidencias(page, testData, 'TC-B2C98-D-028'); });
+  });
+
+  test.describe('Mobile 390x844', () => {
+    test.use(MOBILE);
+    test('TC-B2C98-M-001 · Visualizacion de los dropdowns Marca, Tipo de envase y Formato colapsados (Mobile)', async ({ page, testData }) => { await casoColapsados(page, testData, 'TC-B2C98-M-001'); });
+    test('TC-B2C98-M-002 · Estructura del filtro Marcas expandido (Mobile)', async ({ page, testData }) => { await casoEstructuraConVerTodas(page, testData, 'TC-B2C98-M-002', ['marca']); });
+    test('TC-B2C98-M-003 · Marcas previamente seleccionadas permanecen visibles durante la busqueda (Mobile)', async ({ page, testData }) => { await casoSeleccionadaVisibleEnBusqueda(page, testData, 'TC-B2C98-M-003'); });
+    test('TC-B2C98-M-004 · Campo de busqueda vacio restaura el listado completo de marcas (Mobile)', async ({ page, testData }) => { await casoVacioRestaura(page, testData, 'TC-B2C98-M-004'); });
+    test('TC-B2C98-M-005 · Busqueda de marca sin coincidencias muestra No se encontraron resultados (Mobile)', async ({ page, testData }) => { await casoSinCoincidencias(page, testData, 'TC-B2C98-M-005'); });
+    test('TC-B2C98-M-006 · Estructura de los filtros Tipo de envase y Formato expandidos (Mobile)', async ({ page, testData }) => { await casoEstructuraConVerTodas(page, testData, 'TC-B2C98-M-006', ['envase', 'formato']); });
+    test('TC-B2C98-M-007 · Dropdown con 5 opciones o menos no muestra Ver todas (Mobile)', async ({ page, testData }) => { await casoCincoSinVerTodas(page, testData, 'TC-B2C98-M-007'); });
+    test('TC-B2C98-M-008 · Ver todas las opciones del filtro Marca (Mobile)', async ({ page, testData }) => { await casoVerTodas(page, testData, 'TC-B2C98-M-008', 'marca'); });
+    test('TC-B2C98-M-009 · Ver todas las opciones de Tipo de envase (Mobile)', async ({ page, testData }) => { await casoVerTodas(page, testData, 'TC-B2C98-M-009', 'envase'); });
+    test('TC-B2C98-M-010 · Ver todas las opciones de Formato (Mobile)', async ({ page, testData }) => { await casoVerTodas(page, testData, 'TC-B2C98-M-010', 'formato'); });
+    test('TC-B2C98-M-011 · Seleccion de un checkbox de filtro (Mobile)', async ({ page, testData }) => { await casoSeleccionUno(page, testData, 'TC-B2C98-M-011'); });
+    test('TC-B2C98-M-012 · Seleccion multiple de marcas (Mobile)', async ({ page, testData }) => { await casoSeleccionDos(page, testData, 'TC-B2C98-M-012', 'marca', 'MARCA_A', 'MARCA_B'); });
+    test('TC-B2C98-M-013 · Seleccion multiple de Tipo de envase (Mobile)', async ({ page, testData }) => { await casoSeleccionDos(page, testData, 'TC-B2C98-M-013', 'envase', 'ENVASE_A', 'ENVASE_B'); });
+    test('TC-B2C98-M-014 · Seleccion multiple de Formato (Mobile)', async ({ page, testData }) => { await casoSeleccionDos(page, testData, 'TC-B2C98-M-014', 'formato', 'FORMATO_A', 'FORMATO_B'); });
+    test('TC-B2C98-M-015 · Deseleccion de un checkbox de filtro (Mobile)', async ({ page, testData }) => { await casoDeseleccion(page, testData, 'TC-B2C98-M-015'); });
+    test('TC-B2C98-M-016 · Aplicar filtros combinados de Marca, Tipo de envase y Formato (Mobile)', async ({ page, testData }) => { await casoCombinados(page, testData, 'TC-B2C98-M-016'); });
   });
 });

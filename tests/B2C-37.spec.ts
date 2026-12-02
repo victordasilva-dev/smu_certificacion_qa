@@ -276,7 +276,8 @@ test.describe('B2C-37 — Página del carro', () => {
         expect(orden, 'del más reciente al más antiguo').toEqual(esperado);
       });
 
-      test(`${id('019')} · «Vaciar carro» abre el modal de confirmación con su contenido [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+      // D-019 se lleva a mano (planilla); aqui solo corre M-019.
+      if (movil) test(`${id('019')} · «Vaciar carro» abre el modal de confirmación con su contenido [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
         const cp = id('019');
         await iniciarSesion(page, testData);
         const carro = await dejarCarro(page, testData, [['SKU_VALID_001', 1], ['SKU_UNITARIO', 1]]);
