@@ -33,6 +33,11 @@ export class MyUsualsCarruselScreen extends BaseScreen {
     return this.screen.getByRole('button', { name: VER_TODOS });
   }
 
+  /** «N productos» de la página Mis productos frecuentes a la que lleva «Ver todos». */
+  get totalDeLaColeccion(): Locator {
+    return this.screen.getByText(/^\d+ productos?$/);
+  }
+
   /** Nodos visibles del árbol con nombre o identificador, con su caja. */
   async nodos(): Promise<NodoApp[]> {
     const out: NodoApp[] = [];
@@ -103,6 +108,27 @@ export class MyUsualsCarruselScreen extends BaseScreen {
     return n
       .filter((x) => /^product-\d[\w-]*$/.test(x.id) && x.y > vt.y && x.y < vt.y + 250)
       .sort((a, b) => a.x - b.x);
+  }
+
+  /**
+   * Botón «Agregar» (`product-add-<sku>`) **de la tarjeta del carrusel**: el mismo SKU puede estar en
+   * otra vitrina del Home, y el locator por testID toma la primera (fuera de pantalla). Devuelve su
+   * caja y si el árbol lo da por habilitado, o `null` si la tarjeta no lo muestra.
+   */
+  async agregarDeLaTarjeta(sku: string): Promise<{ x: number; y: number; w: number; h: number; enabled: boolean } | null> {
+    const t = (await this.tarjetas()).find((x) => x.id === `product-${sku}`);
+    if (!t) return null;
+    let caja: { x: number; y: number; w: number; h: number; enabled: boolean } | null = null;
+    const rec = (n: any) => {
+      const id = String(n.identifier ?? n.resourceId ?? '');
+      const r = n.rect ?? n.bounds;
+      if (!caja && id === `product-add-${sku}` && r && r.x >= t.x - 5 && r.x < t.x + t.w && r.y > t.y) {
+        caja = { x: r.x, y: r.y, w: r.width, h: r.height, enabled: n.enabled !== false && n.isEnabled !== false };
+      }
+      for (const c of n.children ?? []) rec(c);
+    };
+    for (const n of await this.screen.viewTree()) rec(n);
+    return caja;
   }
 
   /** Desliza la fila del carrusel hacia la izquierda (muestra los productos siguientes). */

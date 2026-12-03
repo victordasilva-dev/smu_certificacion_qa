@@ -169,8 +169,21 @@ export class MetodoEntregaModal extends BaseScreen {
     await tolerante(() => campo.fill(busqueda));
     const fila = this.screen.getByText(new RegExp(`^${nombre.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\. `));
     await tolerante(() => fila.waitFor({ state: 'visible', timeout: 30000 }));
-    await tolerante(() => fila.tap());
-    await tolerante(() => this.screen.getByRole('button', { name: 'Confirmar tienda' }).tap());
+    // La lista se vuelve a pintar unos segundos después de escribir: un toque en ese momento cae en
+    // el nodo viejo y la tienda no queda elegida ("Confirmar tienda" sigue deshabilitado). Se espera
+    // a que la lista se asiente y se vuelve a tocar si el botón no se habilita (2026-12-02).
+    await new Promise((r) => setTimeout(r, 2500));
+    const confirmar = this.screen.getByRole('button', { name: 'Confirmar tienda' });
+    for (let intento = 1; ; intento++) {
+      await tolerante(() => fila.tap());
+      try {
+        await tolerante(() => confirmar.tap({ timeout: 8000 }));
+        return;
+      } catch (e) {
+        if (intento >= 3) throw e;
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
   }
 
   async tapAgregar(): Promise<DireccionManualScreen> {

@@ -26,12 +26,20 @@
     "ANDROID RECORTA LAS CAJAS: la tarjeta que asoma por la derecha viene con x=1024 y ancho 56 en el árbol. Para 'tarjeta entera' exigir ancho > 400, no solo x+w <= pantalla.",
     "EL CARRUSEL LLEGA TARDE: los datos del cliente se cargan después del resto del Home; recorrer el Home en cuanto abre puede llegar al pie sin verlo. MyUsualsCarruselScreen.llevarAVista hace dos pasadas y los ajustes finos con gesto lento (uno rápido arrastra con inercia y se pasa del título).",
     "CACHÉ DEL HOME: con 'adb emu network delay 10000:10000' el carrusel aparece igual ya cargado; la app guarda el Home entre aperturas, así que el estado de carga no se puede observar con latencia de red del emulador.",
-    "La app v1.0.1 en el emulador Pixel_4_API_33 se corre con APP_YA_INSTALADA=1: {ANDROID_APP_BUILD}=unimarc-v1.0.1.apk no está en el proyecto y sin esa variable el fixture intenta instalarlo y cae con ENOENT."
+    "La app v1.0.1 en el emulador Pixel_4_API_33 se corre con APP_YA_INSTALADA=1: {ANDROID_APP_BUILD}=unimarc-v1.0.1.apk no está en el proyecto y sin esa variable el fixture intenta instalarlo y cae con ENOENT.",
+    "CORRIDA 2026-12-02 (SP2, Android, Pixel 4 API 33): 010/011/012/015/017 Aprobado; 018/019/020 Rechazado (B2C-1660, B2C-1661, B2C-1659).",
+    "HOME_BANNER: el nombre accesible del slide en el árbol va desfasado del slide visible (autoplay 5 s). El slide a la vista se lee por el punto activo (píldora roja, borde izquierdo x≈466+33·(n-1), y=833 en 1080x2280). No deslizar el carrusel para fijar un slide: un swipe corto se lee como toque y abre otra pantalla; esperar al autoplay (HomeBannerScreen.alPrimero).",
+    "PAGE DESIGNER Y LA APP: la app NO renderiza componentes 'Text Block' (ux_assets; p. ej. Bienvenida_Diamante); la web sí (B2C-1661). La app sí muestra Componente_Error (carrusel 'QA B2C-63'), que la web oculta (materia de APP-005).",
+    "VIGENCIAS EN PD: Display From/To se interpretan en la zona del sitio Unimarc (America/Santiago), no en UTC como dice el header de BM.",
+    "PULL TO REFRESH: el Home no tiene; sin indicador y sin recargar (B2C-1659). La app sólo toma cambios de PD al reiniciarse (B2C-1500).",
+    "RED LENTA (adb emu network delay 800:800 + speed edge): splash, loader de pantalla completa ~15-40 s y luego header + cuerpo en blanco; skeleton sólo a veces (B2C-1660).",
+    "Cuenta +segundo se llama 'Girolamomaximilian'; +comprador = Karl Paul Fin (~31 Mis Usuales); +noaddress = QA Tester. membresia_diamante es estático con 3 cuentas no QA: asignar miembros exige 'Save' en la página del grupo.",
+    "La sesión de BM expira cada ~20 min y vuelve a pedir Salesforce Authenticator: agrupar los cambios de BM."
   ],
   "history": [],
   "page_objects": {
     "HomeScreen.recorrer": "tests-app/pages/HomeScreen.ts",
     "fondosDeExtremoAExtremo": "tests-app/support/pixeles.ts"
   },
-  "last_updated": "2026-11-11T20:30:00Z"
+  "last_updated": "2026-12-02T18:50:00Z"
 }

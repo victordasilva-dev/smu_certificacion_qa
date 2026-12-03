@@ -1,0 +1,17 @@
+{
+ "screen": "PLP N2/N3 de la app (Android, v1.0.1)",
+ "updated": "2026-12-02",
+ "source": "B2C-35 APP SP2 (tests-app/B2C-35.spec.ts, tests-app/support/plpApp.ts)",
+ "observations": [
+  "ENTRADA: la app abre una PLP por App Link https://<storefront>/category/<id> (adb shell am start -a android.intent.action.VIEW -d URL -p cl.smu.unimarcapp.sfcc.qa). Sirve también para categorías que no están en el menú (carnes_vacuno).",
+  "ÁRBOL: el banner principal de la PLP no es un nodo (se mide por píxeles en la franja entre el buscador y el título); la píldora seleccionada no expone selected/checked (se mide por píxeles oscuros, filtrando x<1000 porque la fila recorta en x≈1065).",
+  "TARJETAS: testid product-<SKU> y product-add-<SKU>. Un SKU QA (QA-…) empieza con letra: el regex de tarjetas acepta [A-Z0-9]. Sin stock: «Pronto disponible» arriba y «Ver similares» al pie; una lectura cortada por el borde trae solo el primero.",
+  "SIN IMAGEN: un producto cuya imagen del catálogo da 404 muestra el placeholder «Imagen no disponible», igual que el web (026846-UN, 026854-UN, 657971-UN en Pan molde y pita). El detector de píxeles lo cuenta como 'sin imagen': no es defecto de la app.",
+  "NO RENDERIZA (2026-12-02): banners circulares (<cat>-plp-banner-circular), grid de banners (<cat>-plp-grid-banner) ni ningún componente monetizado (c_plp<Cat> de smuSponsoredBlocks, c_isSponsor). El web sí, con la misma configuración. Bugs B2C-1663 y B2C-1664.",
+  "ERROR DE CARGA: con el servicio de productos sin respuesta en 8 s la PLP muestra «Tuvimos un problema al cargar los productos» / «Estamos trabajando para solucionarlo…» + Reintentar + Ir al inicio, sin código NAV-005 (B2C-1665). Tras 3 Reintentar vuelve al Home.",
+  "RED LENTA: con cualquier throttle (edge, umts, delay) la consulta de productos supera el timeout y termina en error; el skeleton se observa con red normal y capturas seguidas (~2-4 s de grilla gris).",
+  "SCROLL: carga inicial de 50 productos, luego scroll infinito hasta el total (103 en Pan molde y pita), sin paginación; al volver de la PDP conserva la posición.",
+  "RETIRO: el modal Método de entrega › Retiro en tienda repinta la lista unos segundos después de escribir; tocar la tienda en ese momento no la elige y «Confirmar tienda» queda deshabilitado (elegirTienda reintenta).",
+  "CONTADOR: muestra «1 productos» (plural) en una N3 de un producto (Detergente)."
+ ]
+}
