@@ -37,6 +37,8 @@ export function configApp(plataforma: Plataforma): MobilewrightConfig {
     // incluyera, mobilewright intentaría correr los specs web pidiendo un dispositivo.
     testDir: './tests-app',
     testMatch: '**/*.spec.ts',
+    // Specs de diagnóstico (sondas) sin CP-ID: no son casos de prueba.
+    testIgnore: ['**/zz-*.spec.ts', '**/*-sonda.spec.ts'],
     // Un outputDir por plataforma y fuera de test-results/evidence, por lo mismo que en la web:
     // el runner limpia su outputDir al arrancar, y la evidencia del reporte no puede estar ahí.
     outputDir: `test-results/mw-${plataforma}`,

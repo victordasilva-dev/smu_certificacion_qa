@@ -122,7 +122,8 @@ async function shelfDelSku(
   sku: string,
   urlPlp?: string,
 ): Promise<{ plp: PLPCategoriaPage; bloque: BloqueDePreciosShelf; ruta: string }> {
-  let ruta = urlPlp ? new URL(urlPlp).pathname : '';
+  // Ruta con su query: una SRP declarada (`/search?q=...`) sin el `?q=` no lista nada.
+  let ruta = urlPlp ? new URL(urlPlp).pathname + new URL(urlPlp).search : '';
   if (!ruta) {
     const pdp = await new PDPPage(page).abrir(sku);
     ruta = (await pdp.categoriaPorDefecto()) ?? '';
@@ -173,7 +174,8 @@ function casosConSkuDeclarado(ff: 'D' | 'M', etiqueta: 'Desktop' | 'Mobile'): vo
   test(`TC-B2C62-${ff}-006 · Mostrar etiqueta %, precio promo y 'Antes' tachado (${etiqueta})`, async ({ page, testData }) => {
     const cp = `TC-B2C62-${ff}-006`;
     test.setTimeout(180000);
-    const sku = tokenExigido(testData, 'SKU_PROM_PCT_DESCUENTO');
+    // La fila declara {SKU_CUCARDA_HOME} (promo de catálogo 25% con PPUM); {SKU_PROM_PCT_DESCUENTO} es de 1 kg y no muestra PPUM.
+    const sku = tokenExigido(testData, 'SKU_CUCARDA_HOME');
     const { plp, bloque, ruta } = await shelfDelSku(page, sku);
     const precios = await bloque.leerPrecios();
     const textoShelf = (await bloque.shelf.innerText()).replace(/\s+/g, ' ');
@@ -190,8 +192,16 @@ function casosConSkuDeclarado(ff: 'D' | 'M', etiqueta: 'Desktop' | 'Mobile'): vo
     const tachado = precios.find((p) => p.tachado || p.tipo === 'antes');
     expect(tachado, 'el precio anterior se muestra tachado').toBeTruthy();
     expect(textoShelf, 'el precio anterior lleva la etiqueta "Antes"').toMatch(/antes/i);
-    // Paso 6 — el PPUM calculado sobre el precio promocional.
+    // Paso 6 — el PPUM calculado sobre el precio promocional (no sobre el regular).
     expect(destacado?.ppum, 'el precio promocional muestra su PPUM').not.toBeNull();
+    const cantidad = await bloque.cantidadEnUnidadEstandar();
+    if (cantidad && destacado?.ppum) {
+      const esperado = destacado.importe / cantidad.cantidad;
+      test.info().annotations.push({ type: 'ppum', description: `${destacado.ppum.texto} vs ${destacado.importe}/${cantidad.cantidad} ${cantidad.unidad} = ${Math.round(esperado)}` });
+      expect(Math.abs(destacado.ppum.importe - esperado), `PPUM ${destacado.ppum.texto} = precio promo ${destacado.texto} / ${cantidad.cantidad} ${cantidad.unidad}`).toBeLessThanOrEqual(REDONDEO + 1);
+      const regular = precios.find((p) => p.tachado || p.tipo === 'antes');
+      if (regular) expect(Math.abs(destacado.ppum.importe - regular.importe / cantidad.cantidad), 'el PPUM no se calcula sobre el precio regular').toBeGreaterThan(REDONDEO + 1);
+    }
     await plp.capturarEvidencia(cp);
   });
 
@@ -316,9 +326,10 @@ function casosConSkuDeclarado(ff: 'D' | 'M', etiqueta: 'Desktop' | 'Mobile'): vo
   test(`TC-B2C62-${ff}-021 · Dos precios simultaneos: oferta + lista tachado (${etiqueta})`, async ({ page, testData }) => {
     const cp = `TC-B2C62-${ff}-021`;
     test.setTimeout(180000);
-    const sku = tokenExigido(testData, 'SKU_PRECIO_OFERTA');
-    // Pasos 1 y 2 — la PLP declarada y el shelf del SKU con oferta de catálogo, como invitado.
-    const { plp, bloque, ruta } = await shelfDelSku(page, sku, tokenExigido(testData, 'PLP_URL_PRECIO_OFERTA'));
+    // La fila declara {SKU_OFERTA_SIN_MEMBRESIA}: en DEV toda oferta real trae precio de membresía (3 precios).
+    const sku = tokenExigido(testData, 'SKU_OFERTA_SIN_MEMBRESIA');
+    // Pasos 1 y 2 — el shelf del SKU con oferta de catálogo en su PLP, como invitado.
+    const { plp, bloque, ruta } = await shelfDelSku(page, sku);
     const precios = await bloque.leerPrecios();
     test.info().annotations.push({ type: 'bloque', description: `${ruta} | ${await bloque.resumen()}` });
     await plp.capturarEvidencia(cp, 2, 'shelf con oferta de catalogo', { elemento: bloque.shelf });
@@ -330,6 +341,107 @@ function casosConSkuDeclarado(ff: 'D' | 'M', etiqueta: 'Desktop' | 'Mobile'): vo
     // Paso 4 — sin tercer precio (ni membresía ni MdP).
     expect(precios.length, 'exactamente 2 precios').toBe(2);
     await plp.capturarEvidencia(cp);
+  });
+
+
+  test(`TC-B2C62-${ff}-012 · Mostrar etiqueta y condicion en promo X% en X unidad (${etiqueta})`, async ({ page, testData }) => {
+    const cp = `TC-B2C62-${ff}-012`;
+    test.setTimeout(180000);
+    // Pasos 1 y 2 — {PLP_URL_XPCT_XUNIDAD} y el shelf de {SKU_PROM_XPCT_XUNIDAD}.
+    const sku = tokenExigido(testData, 'SKU_PROM_XPCT_XUNIDAD');
+    const { plp, bloque, ruta } = await shelfDelSku(page, sku, tokenExigido(testData, 'PLP_URL_XPCT_XUNIDAD'));
+    test.info().annotations.push({ type: 'bloque', description: `${ruta} | ${await bloque.resumen()}` });
+    // Paso 3 — la etiqueta con la mecánica y su condición ("50% en 2da unidad").
+    const etiquetaPromo = bloque.shelf.getByText(/^\d{1,2}\s?%\s*(dcto\.?\s*)?en\s*(la\s*)?\d+\s*(ra|da|ta|era|ma|va|na|°|ª)?\s*unidad$/i).locator('visible=true').first();
+    await expect(etiquetaPromo, 'etiqueta con la mecánica y su condición').toBeVisible();
+    const texto = (await etiquetaPromo.innerText()).trim();
+    await plp.capturarEvidencia(cp, 3, `etiqueta ${texto}`, { elemento: bloque.shelf });
+    // Paso 4 — la condición es coherente: un % entre 1 y 99 aplicado a la 2.ª unidad o posterior.
+    const [, pct, n] = texto.match(/(\d{1,2})\s?%.*?(\d+)/) ?? [];
+    expect(Number(pct), 'porcentaje válido').toBeGreaterThan(0);
+    expect(Number(n), 'la condición aplica desde la 2.ª unidad').toBeGreaterThanOrEqual(2);
+    await plp.capturarEvidencia(cp);
+  });
+
+  test(`TC-B2C62-${ff}-013 · Mostrar precio unitario regular y PPUM en X% en X unidad (${etiqueta})`, async ({ page, testData }) => {
+    const cp = `TC-B2C62-${ff}-013`;
+    test.setTimeout(180000);
+    const sku = tokenExigido(testData, 'SKU_PROM_XPCT_XUNIDAD');
+    const { plp, bloque, ruta } = await shelfDelSku(page, sku, tokenExigido(testData, 'PLP_URL_XPCT_XUNIDAD'));
+    const precios = await bloque.leerPrecios();
+    test.info().annotations.push({ type: 'bloque', description: `${ruta} | ${await bloque.resumen()}` });
+    await plp.capturarEvidencia(cp, 2, 'shelf con promo X% en X unidad', { elemento: bloque.shelf });
+    // Paso 3 — el precio unitario regular destacado (no un total con descuento).
+    const unitario = precios.find((p) => p.tipo === 'unitario' && !p.deSocio && !p.tachado);
+    expect(unitario, 'se muestra el precio unitario regular').toBeTruthy();
+    expect(unitario!.texto, 'el unitario es "c/u", no un total').toMatch(/c\/u/i);
+    // Paso 4 — su PPUM visible y calculado sobre ese precio unitario.
+    expect(unitario!.ppum, 'el precio unitario muestra su PPUM').not.toBeNull();
+    const cantidad = await bloque.cantidadEnUnidadEstandar();
+    expect(cantidad, 'el shelf declara la cantidad en unidad estándar').not.toBeNull();
+    const esperado = unitario!.importe / cantidad!.cantidad;
+    expect(Math.abs(unitario!.ppum!.importe - esperado), `PPUM ${unitario!.ppum!.texto} = ${unitario!.texto} / ${cantidad!.cantidad} ${cantidad!.unidad}`).toBeLessThanOrEqual(REDONDEO + 1);
+    await plp.capturarEvidencia(cp);
+  });
+
+  /**
+   * D/M-018 y D/M-025: el shelf de un producto QA antes y después de la fecha/hora de la promo
+   * declarada en la fila. El caso espera a que pase esa hora y vuelve a abrir la PLP saltando la
+   * caché de la CDN (`?qa=`), sin ningún deploy de por medio.
+   */
+  async function shelfAntesYDespuesDeLaVigencia(page: Page, testData: Parameters<typeof token>[0], tokenSku: string, tokenFecha: string, cp: string) {
+    const sku = tokenExigido(testData, tokenSku);
+    const limite = Date.parse(tokenExigido(testData, tokenFecha));
+    if (!(Date.now() < limite - 60_000))
+      throw new Error(`PRECONDICION_NO_DISPONIBLE: {${tokenFecha}} (${new Date(limite).toISOString()}) ya pasó o está a menos de 1 minuto`);
+    const antes = await shelfDelSku(page, sku);
+    const preciosAntes = await antes.bloque.leerPrecios();
+    const badgeAntes = await antes.bloque.badgeDeDescuento.count();
+    test.info().annotations.push({ type: 'antes', description: `${new Date().toISOString()} | ${antes.ruta} | ${await antes.bloque.resumen()}` });
+    await antes.plp.capturarEvidencia(cp, 2, `shelf antes de ${new Date(limite).toISOString().slice(11, 16)} UTC`, { elemento: antes.bloque.shelf });
+    // Paso 3 — esperar a que pase la fecha/hora configurada y refrescar (sin deploy).
+    while (Date.now() < limite + 90_000) await page.waitForTimeout(Math.min(30_000, limite + 90_000 - Date.now()));
+    let despues = await shelfDelSku(page, sku);
+    for (let i = 0; i < 6; i++) {
+      await page.goto(`${antes.ruta.startsWith('/') ? antes.ruta : '/' + antes.ruta}?qa=${Date.now()}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+      despues = { ...despues, bloque: new BloqueDePreciosShelf(page, ShelfProducto.porEnlaceOImagen(page, sku).root) };
+      await despues.bloque.shelf.scrollIntoViewIfNeeded().catch(() => {});
+      if ((await despues.bloque.badgeDeDescuento.count()) !== badgeAntes) break;
+      await page.waitForTimeout(30_000);
+    }
+    const preciosDespues = await despues.bloque.leerPrecios();
+    test.info().annotations.push({ type: 'despues', description: `${new Date().toISOString()} | ${await despues.bloque.resumen()}` });
+    await despues.plp.capturarEvidencia(cp, 4, `shelf despues de ${new Date(limite).toISOString().slice(11, 16)} UTC`, { elemento: despues.bloque.shelf });
+    test.info().annotations.push({ type: 'deploy', description: 'Sin deploy entre las dos lecturas: solo pasó la fecha/hora configurada en la campaña de BM.' });
+    return { badgeAntes, preciosAntes, preciosDespues, despues };
+  }
+
+  test(`TC-B2C62-${ff}-018 · Precio vuelve a normal al vencer la promo, sin deploy (${etiqueta})`, async ({ page, testData }) => {
+    const cp = `TC-B2C62-${ff}-018`;
+    test.setTimeout(80 * 60_000);
+    const r = await shelfAntesYDespuesDeLaVigencia(page, testData, 'SKU_PROMO_QA_VENCE', 'FECHA_FIN_PROMO_QA', cp);
+    // Paso 2 — mientras está vigente, la promo se ve.
+    if (r.badgeAntes === 0) throw new Error('PRECONDICION_NO_DISPONIBLE: la promo de {SKU_PROMO_QA_VENCE} no se veía vigente antes de su término');
+    // Paso 4 — vencida: precio normal, sin badge ni tachado.
+    await expect(r.despues.bloque.badgeDeDescuento, 'sin badge de descuento tras el vencimiento').toHaveCount(0);
+    expect(r.preciosDespues.some((p) => p.tachado || p.tipo === 'antes'), 'sin precio tachado tras el vencimiento').toBe(false);
+    expect(r.preciosDespues.filter((p) => !p.deSocio).map((p) => p.importe), 'el precio vuelve al normal').toContain(Math.max(...r.preciosAntes.map((p) => p.importe)));
+    await r.despues.plp.capturarEvidencia(cp);
+  });
+
+  test(`TC-B2C62-${ff}-025 · Promocion que inicia su vigencia se activa automaticamente sin deploy (${etiqueta})`, async ({ page, testData }) => {
+    const cp = `TC-B2C62-${ff}-025`;
+    test.setTimeout(80 * 60_000);
+    const r = await shelfAntesYDespuesDeLaVigencia(page, testData, 'SKU_PROMO_QA_INICIA', 'FECHA_INICIO_PROMO_QA', cp);
+    // Paso 2 — antes del inicio, precio normal.
+    if (r.badgeAntes !== 0) throw new Error('PRECONDICION_NO_DISPONIBLE: la promo de {SKU_PROMO_QA_INICIA} ya se veía antes de su inicio');
+    // Paso 4 — al iniciar: etiqueta, tachado y precio promocional.
+    await expect(r.despues.bloque.badgeDeDescuento.first(), 'etiqueta de descuento tras el inicio').toBeVisible();
+    expect(r.preciosDespues.some((p) => p.tachado || p.tipo === 'antes'), 'precio anterior tachado tras el inicio').toBe(true);
+    const destacado = await r.despues.bloque.precioDestacado();
+    expect(destacado!.importe, 'el precio destacado es el promocional (menor al normal)').toBeLessThan(Math.max(...r.preciosAntes.map((p) => p.importe)));
+    await r.despues.plp.capturarEvidencia(cp);
   });
 
   /** El shelf de {SKU_PRECIO_MIEMBRO} en su categoría (la sesión ya viene del estado compartido). */
@@ -350,8 +462,14 @@ function casosConSkuDeclarado(ff: 'D' | 'M', etiqueta: 'Desktop' | 'Mobile'): vo
   test(`TC-B2C62-${ff}-017 · Prioridad membresia sobre MdP y mejor descuento entre 2 MdP (${etiqueta})`, async ({ page, testData }) => {
     const cp = `TC-B2C62-${ff}-017`;
     test.setTimeout(420000);
-    // Pasos 1 y 2 — usuario con membresía y el shelf del producto con membresía y MdP.
-    const { plp, bloque, ruta } = await shelfMiembro(page, testData);
+    // Pasos 1 y 2 — usuario con membresía y el shelf de {SKU_TRES_PRECIOS} (membresía + Unipay + Banco Estado).
+    const sku = tokenExigido(testData, 'SKU_TRES_PRECIOS');
+    const { plp, bloque, ruta } = await shelfDelSku(page, sku);
+    const attrs = await new PDPPage(page).abrir(sku).then((pdp) => pdp.atributosDePrecio(sku));
+    test.info().annotations.push({ type: 'atributos', description: JSON.stringify(attrs) });
+    if (!('c_unipayPrice' in attrs) || !('c_bancoEstadoPrice' in attrs) || !('c_diamantePrice' in attrs))
+      throw new Error(`PRECONDICION_NO_DISPONIBLE: {SKU_TRES_PRECIOS} (${sku}) no tiene precio de membresía, Unipay y Banco Estado a la vez`);
+    await shelfDelSku(page, sku);
     const precios = await bloque.leerPrecios();
     const mdp = await bloque.labelMedioDePago.allInnerTexts();
     test.info().annotations.push({ type: 'bloque', description: `${ruta} | ${await bloque.resumen()} | MdP ${mdp.join(',')}` });
@@ -359,7 +477,10 @@ function casosConSkuDeclarado(ff: 'D' | 'M', etiqueta: 'Desktop' | 'Mobile'): vo
     // Paso 3 — la membresía con mayor prioridad que el MdP (RF-08): se muestra el precio de membresía.
     expect(precios.some((p) => p.deSocio), 'se muestra el precio de membresía').toBe(true);
     await expect(bloque.rombo.first(), 'con su badge de membresía').toBeVisible();
-    // Paso 4 — con un solo MdP (Unipay) no aplica la comparación entre dos MdP.
+    // Paso 4 — con 2 MdP a la vez se muestra el de mayor descuento (el de menor precio).
+    const mejor = attrs.c_unipayPrice <= attrs.c_bancoEstadoPrice ? 'Unipay' : 'Banco Estado';
+    const textoShelf = (await bloque.shelf.innerText()).replace(/\s+/g, ' ');
+    expect(textoShelf, `se muestra el MdP de mayor descuento (${mejor} $${Math.min(attrs.c_unipayPrice, attrs.c_bancoEstadoPrice)})`).toMatch(new RegExp(`${mejor}\\s*\\$`, 'i'));
     await plp.capturarEvidencia(cp);
   });
 

@@ -1,4 +1,5 @@
 import { Locator, Page } from '@playwright/test';
+import { clasificarPrecios, PrecioClasificado } from './clasificarPrecios';
 
 /** Recuadro de un elemento, medido sobre el render real. */
 export interface Caja {
@@ -103,9 +104,13 @@ export class ShelfProducto {
     return this.root.locator('[role="img"][aria-label="Imagen no disponible"]').filter({ visible: true });
   }
 
-  /** Nombre del producto: un `button` con "Marca | Nombre". No es un `<a>`. */
+  /**
+   * Nombre del producto con "Marca | Nombre". Hasta noviembre de 2026 era un `button`; desde el
+   * build de diciembre es un `<a>` con dos `span` (uno por breakpoint, el otro oculto) más un `h3`
+   * oculto con el nombre completo: se toma el que se ve.
+   */
   get nombre(): Locator {
-    return this.root.locator('button').filter({ hasText: ' | ' });
+    return this.root.locator('a > span, button').filter({ hasText: ' | ' }).locator('visible=true').first();
   }
 
   /** La marca, que el shelf envuelve en su propio `span` con peso de fuente mayor. */
@@ -272,7 +277,7 @@ export class ShelfProducto {
         cucarda: y(cucarda),
         favoritos: y(shelf.querySelector('button[aria-label="Guardar en favoritos"]')),
         precios: y(hojas.find((e) => /^\$[\d.]+/.test(texto(e))) ?? null),
-        nombre: y([...shelf.querySelectorAll('button')].find((b) => texto(b).includes(' | ')) ?? null),
+        nombre: y(([...shelf.querySelectorAll('a > span, button')] as HTMLElement[]).find((b) => texto(b).includes(' | ') && b.getBoundingClientRect().width > 0) ?? null),
         formato: y(hojas.find((e) => /^[\d.,]+\s*(kg|g|gr|lt|ml|un|cc)\.?$/i.test(texto(e))) ?? null),
         combina: y(hojas.find((e) => /combina la promo/i.test(texto(e))) ?? null),
         agregar:
@@ -309,7 +314,9 @@ export class ShelfProducto {
   async placeholdersVaciosBajoElNombre(): Promise<number> {
     return this.root.evaluate((shelf) => {
       const texto = (el: Element) => (el.textContent ?? '').trim();
-      const nombre = [...shelf.querySelectorAll('button')].find((b) => texto(b).includes(' | '));
+      const visibles = ([...shelf.querySelectorAll('a > span, button')] as HTMLElement[]).filter((b) => b.getBoundingClientRect().width > 0);
+      // Sin marca (p. ej. un producto QA) el nombre no lleva " | ": entonces vale el `a > span` visible.
+      const nombre = visibles.find((b) => texto(b).includes(' | ')) ?? visibles.find((b) => b.matches('a > span') && texto(b));
       const cta = [...shelf.querySelectorAll('button')].find((b) => /^agregar$|ver similares/i.test(texto(b)));
       if (!nombre || !cta) return -1;
       const desde = nombre.getBoundingClientRect().bottom;
@@ -655,5 +662,10 @@ export class ShelfProducto {
       else await this.clicDisminuir();
       await this.esperarCantidad(cantidad === 1 ? null : (cantidad ?? 1) - 1);
     }
+  }
+
+  /** Los precios de la shelf con su clase (unipay, membresia, oferta, lista…), en orden (B2C-51). */
+  async preciosClasificados(): Promise<PrecioClasificado[]> {
+    return this.root.evaluate(clasificarPrecios);
   }
 }

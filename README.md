@@ -68,6 +68,20 @@ HEADED=false npx playwright test                       # headless puntual
 npx playwright test --ui                               # modo UI interactivo
 ```
 
+Casos con **OTP por correo** (etiqueta `@otp`): el caso pide el código en el login y lo anuncia en la terminal, con el correo y el comando para responder. Buscas el código en ese buzón y lo dejas en el archivo que indica, antes de que venzan los 3 min:
+
+```bash
+npx playwright test --grep @otp --workers=1             # un pedido por vez
+# ┌─ OTP pedido · TC-B2C62-D-017 (desktop)
+# │  Correo: qa+…@…  ·  enviado después de las 14:02:10
+# │  Escribe el código de 6 dígitos en .qa/otp/codigos/<id>.txt, por ejemplo:
+# │    echo 123456 > ".qa/otp/codigos/<id>.txt"
+echo 482913 > ".qa/otp/codigos/<id>.txt"                # en otra terminal, con el código del correo
+npx playwright test --grep-invert @otp                  # o todo lo que no pide OTP
+```
+
+`OTP_TIMEOUT_MS` cambia la espera. Las sondas de diagnóstico (`tests/zz-*.spec.ts`, `*-sonda.spec.ts`) no corren: los configs las ignoran.
+
 App nativa, una plataforma por comando (nunca encadenadas con `&&`: un TC rechazado en una dejaría a la otra sin correr):
 
 ```bash

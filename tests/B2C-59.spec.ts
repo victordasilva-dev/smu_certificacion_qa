@@ -6,6 +6,8 @@ import { PLPCategoriaN1Page } from './pages/PLPCategoriaN1Page';
 import { PDPPage } from './pages/PDPPage';
 import { ShelfProducto } from './pages/ShelfProducto';
 import { ListadoDelSku } from './pages/ListadoDelSku';
+import { ModalSimilares } from './pages/ModalSimilares';
+import { loginConOtp } from './support/loginOtp';
 
 /**
  * B2C-59 — Shelf (tarjeta) de producto en PLP y SRP.
@@ -207,6 +209,64 @@ async function verificarOrdenDeSlots(shelf: ShelfProducto) {
   expect(o.combina, 'existe "Combina la promo"').not.toBeNull();
   expect(o.combina!, '"Combina la promo" debajo del nombre').toBeGreaterThan(o.nombre!);
   expect(o.agregar!, '"Agregar" después de "Combina la promo"').toBeGreaterThan(o.combina!);
+}
+
+// ------------------------------------------------------------ re-corrida 2026-12-03: SKU declarados
+
+type TD = Parameters<typeof token>[0];
+
+function tokenExigido(testData: TD, nombre: string): string {
+  const v = token(testData, nombre);
+  if (!v) throw new Error(`Falta {${nombre}} en el Excel de data: el TC lo declara`);
+  return v;
+}
+
+/**
+ * El shelf del SKU declarado en su listado: la PLP de su categoría por defecto y, si la PDP no
+ * publica categoría o la PLP no lo lista, la SRP con las 3 primeras palabras de su nombre (con el
+ * nombre completo el buscador responde "Error: SRP-012"; con 3 palabras genéricas el SKU puede quedar
+ * fuera de la primera carga, así que se prueba con 3, 4 y 5). Falla rápido si no aparece.
+ */
+async function shelfDelSkuDeclarado(page: Page, sku: string): Promise<{ listado: ListadoDelSku; shelf: ShelfProducto; ruta: string }> {
+  const listado = new ListadoDelSku(page, sku);
+  const pdp = await new PDPPage(page).abrir(sku);
+  const nombre = ((await pdp.nombreDelProducto.first().textContent({ timeout: 5000 }).catch(() => '')) ?? '').trim();
+  const categoria = await pdp.categoriaPorDefecto().catch(() => null);
+  const palabras = nombre.split(/\s+/);
+  const rutas = [...(categoria ? [categoria] : []), ...[3, 4, 5].map((n) => `/search?q=${encodeURIComponent(palabras.slice(0, n).join(' '))}`)];
+  for (const ruta of rutas) {
+    await page.goto(ruta, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+    await listado.cookies.aceptarSiAparece();
+    await ShelfProducto.todos(page).first().waitFor({ state: 'visible', timeout: 30000 }).catch(() => {});
+    await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+    const shelf = ShelfProducto.porSku(page, sku);
+    if (await shelf.root.first().isVisible().catch(() => false)) {
+      const unico = new ShelfProducto(page, shelf.root.first());
+      await unico.root.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(1500);
+      return { listado, shelf: unico, ruta };
+    }
+  }
+  throw new Error(`PRECONDICION_NO_DISPONIBLE: el shelf de ${sku} no aparece en ${rutas.join(' ni en ')}`);
+}
+
+/** Corazón de favoritos del shelf, sea cual sea su estado ("Guardar en"/"Quitar de" favoritos). */
+const corazon = (s: ShelfProducto) => s.root.locator('button[aria-label$="favoritos"]').first();
+
+/** Precondición de stock del shelf ("Agregar" visible). */
+function exigirStock(agregar: number, sku: string) {
+  if (!agregar) throw new Error(`PRECONDICION_NO_DISPONIBLE: el shelf de ${sku} no ofrece "Agregar" (sin stock)`);
+}
+
+/** D/M-013: el shelf sin stock. */
+async function verificarSinStock(shelf: ShelfProducto) {
+  await expect(shelf.prontoDisponible, 'etiqueta "Pronto disponible"').toBeVisible();
+  const precio = await shelf.caja(shelf.precios.first());
+  const tag = await shelf.caja(shelf.prontoDisponible.first());
+  expect(tag.top, '"Pronto disponible" debajo del precio').toBeGreaterThan(precio.top);
+  await expect(shelf.agregar, 'sin botón "Agregar"').toHaveCount(0);
+  await expect(shelf.verSimilares, 'botón "Ver similares" visible').toBeVisible();
+  await expect(shelf.combinaLaPromo, 'sin "Combina la promo" aunque tenga promo').toHaveCount(0);
 }
 
 test.describe('B2C-59 — Shelf de producto en PLP y SRP', () => {
@@ -581,16 +641,15 @@ test.describe('B2C-59 — Shelf de producto en PLP y SRP', () => {
     test('TC-B2C59-D-001 · Verificar orden de slots en el shelf (Desktop)', async ({ page, testData }) => {
       const cp = 'TC-B2C59-D-001';
       test.setTimeout(180000);
-      const plp = await abrirPLP(page, testData);
-      const shelf = await primerShelf(page, async (s) => (await conCucarda(s)) && (await conPromo(s)));
-      if (!shelf) {
-        await plp.capturarEvidencia(cp, 2, 'PLP declarada: ningun shelf con cucarda y promo NxM a la vez', { fullPage: true });
-        await plp.capturarEvidencia(cp);
-        sinProducto('un producto con cucarda y "Combina la promo" a la vez');
-      }
-      await plp.capturarEvidencia(cp, 2, 'shelf con cucarda y promocion', { elemento: shelf!.root });
-      await verificarOrdenDeSlots(shelf!);
-      await plp.capturarEvidencia(cp);
+      // Pasos 1-2 — el shelf de {SKU_CUCARDA_LARGA} (cucarda, promo con "Combina la promo", stock, imagen) en su PLP.
+      const sku = tokenExigido(testData, 'SKU_CUCARDA_LARGA');
+      const { listado, shelf } = await shelfDelSkuDeclarado(page, sku);
+      if (!(await conCucarda(shelf)) || !(await conPromo(shelf)) || (await shelf.agregar.count()) === 0)
+        throw new Error(`PRECONDICION_NO_DISPONIBLE: el shelf de {SKU_CUCARDA_LARGA} (${sku}) no trae cucarda, "Combina la promo" y "Agregar" a la vez`);
+      await listado.capturarEvidencia(cp, 2, 'shelf con cucarda y promocion', { elemento: shelf.root });
+      // Pasos 3-10 — orden de los slots.
+      await verificarOrdenDeSlots(shelf);
+      await listado.capturarEvidencia(cp);
     });
 
     test('TC-B2C59-D-007 · Galeria: hover rota la imagen cuando N>1 (Desktop)', async ({ page, testData }) => {
@@ -612,20 +671,102 @@ test.describe('B2C-59 — Shelf de producto en PLP y SRP', () => {
     test('TC-B2C59-D-020 · Estructura base del shelf con todos los slots opcionales ausentes (Desktop)', async ({ page, testData }) => {
       const cp = 'TC-B2C59-D-020';
       test.setTimeout(180000);
+      // Paso 1 — el shelf de {SKU_SHELF_SIN_OPCIONALES} en su PLP.
+      const sku = tokenExigido(testData, 'SKU_SHELF_SIN_OPCIONALES');
+      const { listado, shelf } = await shelfDelSkuDeclarado(page, sku);
+      exigirStock(await shelf.agregar.count(), sku);
+      await listado.capturarEvidencia(cp, 1, 'shelf solo con slots obligatorios', { elemento: shelf.root });
+      // Pasos 2-4 — sin cucarda, sin Patrocinado, sin formato, sin "Combina la promo".
+      expect(await shelf.cucardas(), 'sin cucarda').toEqual([]);
+      await expect(shelf.patrocinado, 'sin "Patrocinado"').toHaveCount(0);
+      expect(await shelf.labelDeFormato(), 'sin label de formato').toBeNull();
+      await expect(shelf.combinaLaPromo, 'sin "Combina la promo"').toHaveCount(0);
+      // Paso 5 — obligatorios en orden y sin huecos.
+      const o = await shelf.ordenDeSlots();
+      expect(o.precios!, 'precios debajo de la galería').toBeGreaterThan(o.imagen!);
+      expect(o.nombre!, 'marca+nombre debajo de los precios').toBeGreaterThan(o.precios!);
+      expect(o.agregar!, '"Agregar" al final').toBeGreaterThan(o.nombre!);
+      expect(o.favoritos, 'favoritos presente').not.toBeNull();
+      expect(await shelf.placeholdersVaciosBajoElNombre(), 'sin espacios vacíos en los slots ausentes').toBe(0);
+      await listado.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C59-D-013 · Estados del shelf para producto sin stock (Desktop)', async ({ page, testData }) => {
+      const cp = 'TC-B2C59-D-013';
+      test.setTimeout(180000);
+      // Paso 1 — shelf de {SKU_PROMO_SIN_STOCK_TOTAL} (sin stock, con promo 3x2) en su listado.
+      const sku = tokenExigido(testData, 'SKU_PROMO_SIN_STOCK_TOTAL');
+      const { listado, shelf } = await shelfDelSkuDeclarado(page, sku);
+      await listado.capturarEvidencia(cp, 1, 'shelf del producto sin stock', { elemento: shelf.root });
+      // Pasos 2-5.
+      await verificarSinStock(shelf);
+      await listado.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C59-D-014 · Abrir modal de productos similares (Desktop)', async ({ page, testData }) => {
+      const cp = 'TC-B2C59-D-014';
+      test.setTimeout(180000);
+      // Pasos 1-2 — "Ver similares" en el shelf de {SKU_PROMO_SIN_STOCK_TOTAL}.
+      const sku = tokenExigido(testData, 'SKU_PROMO_SIN_STOCK_TOTAL');
+      const { listado, shelf } = await shelfDelSkuDeclarado(page, sku);
+      await expect(shelf.verSimilares, 'botón "Ver similares"').toBeVisible();
+      await listado.capturarEvidencia(cp, 2, 'botón Ver similares', { elemento: shelf.root });
+      // Pasos 3-4 — clic y el modal de similares.
+      await shelf.verSimilares.click();
+      const modal = await new ModalSimilares(page).esperarAbierto();
+      await expect(modal.titulo, 'se despliega el modal de productos similares').toBeVisible();
+      await page.waitForTimeout(1500);
+      await listado.capturarEvidencia(cp, 4, 'modal de productos similares');
+      await listado.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C59-D-017 · Marcar como favorito desde el shelf (Desktop)', { tag: '@otp' }, async ({ page, testData }) => {
+      const cp = 'TC-B2C59-D-017';
+      test.setTimeout(300000);
+      // Precondición — sesión con {COMPRADOR_SIN_MEMBRESIA_USER} y la PLP declarada.
       const plp = await abrirPLP(page, testData);
-      const shelf = await primerShelf(
-        page,
-        async (s) => (await sinCucarda(s)) && (await sinPromo(s)) && (await sinFormato(s)) && (await s.patrocinado.count()) === 0,
-      );
-      if (!shelf) {
-        await plp.capturarEvidencia(cp, 2, 'PLP declarada: ningun shelf sin cucarda, sin formato, sin promo y sin Patrocinado', { fullPage: true });
-        await plp.capturarEvidencia(cp);
-        sinProducto('un producto sin cucarda, sin Patrocinado, no pesable y sin promocion vigente');
+      await loginConOtp(page, tokenExigido(testData, 'COMPRADOR_SIN_MEMBRESIA_USER'));
+      await abrirPLP(page, testData);
+      // Paso 2 — un shelf que todavía no es favorito de la cuenta.
+      const shelf = await primerShelf(page, async (s) => (await s.favoritos.count()) > 0);
+      if (!shelf) throw new Error('PRECONDICION_NO_DISPONIBLE: todos los productos de la PLP ya son favoritos de la cuenta');
+      await shelf.root.scrollIntoViewIfNeeded();
+      // La tarjeta se vuelve a ubicar por su SKU (el nombre puede repetirse entre productos parecidos).
+      const href = (await shelf.root.locator('a[href*=".html"]').first().getAttribute('href')) ?? '';
+      const sku = href.match(/\/([^/]+)\.html/)?.[1] ?? '';
+      if (!sku) throw new Error('PRECONDICION_NO_DISPONIBLE: el shelf elegido no expone el SKU en su enlace');
+      const tarjeta = () => ShelfProducto.porSku(page, sku).root.first();
+      const fav = tarjeta().locator('button[aria-label$="favoritos"]').first();
+      await expect(fav).toHaveAttribute('aria-label', 'Guardar en favoritos');
+      await plp.capturarEvidencia(cp, 2, 'shelf antes de marcar favorito', { elemento: shelf.root });
+      // Pasos 3-4 — clic en el corazón: el ícono cambia de estado.
+      await fav.click();
+      try {
+        await expect(fav, 'el ícono pasa a "Quitar de favoritos"').toHaveAttribute('aria-label', 'Quitar de favoritos', { timeout: 15000 });
+        await expect(fav, 'aria-pressed=true').toHaveAttribute('aria-pressed', 'true');
+        await plp.capturarEvidencia(cp, 4, 'icono de favorito marcado', { elemento: tarjeta() });
+      } finally {
+        // Restaurar: la cuenta es compartida, se desmarca el favorito.
+        if ((await fav.getAttribute('aria-label').catch(() => null)) === 'Quitar de favoritos') {
+          await fav.click();
+          await expect(fav).toHaveAttribute('aria-label', 'Guardar en favoritos', { timeout: 15000 }).catch(() => {});
+        }
       }
-      await plp.capturarEvidencia(cp, 2, 'shelf solo con slots obligatorios', { elemento: shelf!.root });
-      expect(await shelf!.cucardas(), 'sin cucarda').toEqual([]);
-      expect(await shelf!.placeholdersVaciosBajoElNombre(), 'sin espacios vacios en los slots ausentes').toBe(0);
       await plp.capturarEvidencia(cp);
+    });
+
+    test("TC-B2C59-D-018 · Ocultar 'Combina la promo' en mecanica Completa la promo (Desktop)", async ({ page, testData }) => {
+      const cp = 'TC-B2C59-D-018';
+      test.setTimeout(180000);
+      // Pasos 1-2 — shelf de {SKU_COMPLETAR_PROMO} (Completa la promo, sin CLP1) en su PLP.
+      const sku = tokenExigido(testData, 'SKU_COMPLETAR_PROMO');
+      const { listado, shelf } = await shelfDelSkuDeclarado(page, sku);
+      exigirStock(await shelf.agregar.count(), sku);
+      await listado.capturarEvidencia(cp, 2, 'shelf con Completa la promo', { elemento: shelf.root });
+      // Paso 3 — sin "Combina la promo" y el layout se redistribuye (sin hueco entre nombre y Agregar).
+      await expect(shelf.combinaLaPromo, 'sin botón "Combina la promo"').toHaveCount(0);
+      expect(await shelf.placeholdersVaciosBajoElNombre(), 'el espacio se redistribuye (sin hueco)').toBe(0);
+      await listado.capturarEvidencia(cp);
     });
   });
 
@@ -879,16 +1020,15 @@ test.describe('B2C-59 — Shelf de producto en PLP y SRP', () => {
     test('TC-B2C59-M-001 · Verificar orden de slots en el shelf (Mobile)', async ({ page, testData }) => {
       const cp = 'TC-B2C59-M-001';
       test.setTimeout(180000);
-      const plp = await abrirPLP(page, testData);
-      const shelf = await primerShelf(page, async (s) => (await conCucarda(s)) && (await conPromo(s)));
-      if (!shelf) {
-        await plp.capturarEvidencia(cp, 2, 'PLP declarada: ningun shelf con cucarda y promo NxM a la vez', { fullPage: true });
-        await plp.capturarEvidencia(cp);
-        sinProducto('un producto con cucarda y "Combina la promo" a la vez');
-      }
-      await plp.capturarEvidencia(cp, 2, 'shelf con cucarda y promocion', { elemento: shelf!.root });
-      await verificarOrdenDeSlots(shelf!);
-      await plp.capturarEvidencia(cp);
+      // Pasos 1-2 — el shelf de {SKU_CUCARDA_LARGA} (cucarda, promo con "Combina la promo", stock, imagen) en su PLP.
+      const sku = tokenExigido(testData, 'SKU_CUCARDA_LARGA');
+      const { listado, shelf } = await shelfDelSkuDeclarado(page, sku);
+      if (!(await conCucarda(shelf)) || !(await conPromo(shelf)) || (await shelf.agregar.count()) === 0)
+        throw new Error(`PRECONDICION_NO_DISPONIBLE: el shelf de {SKU_CUCARDA_LARGA} (${sku}) no trae cucarda, "Combina la promo" y "Agregar" a la vez`);
+      await listado.capturarEvidencia(cp, 2, 'shelf con cucarda y promocion', { elemento: shelf.root });
+      // Pasos 3-10 — orden de los slots.
+      await verificarOrdenDeSlots(shelf);
+      await listado.capturarEvidencia(cp);
     });
 
     test('TC-B2C59-M-007 · Galeria: scroll horizontal cuando N>1 (Mobile)', async ({ page, testData }) => {
@@ -911,6 +1051,129 @@ test.describe('B2C-59 — Shelf de producto en PLP y SRP', () => {
       expect(await shelf.srcDeLaImagen(), 'con el scroll horizontal la imagen avanza a la siguiente').not.toBe(antes);
       expect(await shelf.controlesDeGaleria.count(), 'no se muestran flechas ni dots de navegacion').toBe(0);
       await listado.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C59-M-020 · Estructura base del shelf con todos los slots opcionales ausentes (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C59-M-020';
+      test.setTimeout(180000);
+      // Paso 1 — el shelf de {SKU_SHELF_SIN_OPCIONALES} en su PLP.
+      const sku = tokenExigido(testData, 'SKU_SHELF_SIN_OPCIONALES');
+      const { listado, shelf } = await shelfDelSkuDeclarado(page, sku);
+      exigirStock(await shelf.agregar.count(), sku);
+      await listado.capturarEvidencia(cp, 1, 'shelf solo con slots obligatorios', { elemento: shelf.root });
+      // Pasos 2-4 — sin cucarda, sin Patrocinado, sin formato, sin "Combina la promo".
+      expect(await shelf.cucardas(), 'sin cucarda').toEqual([]);
+      await expect(shelf.patrocinado, 'sin "Patrocinado"').toHaveCount(0);
+      expect(await shelf.labelDeFormato(), 'sin label de formato').toBeNull();
+      await expect(shelf.combinaLaPromo, 'sin "Combina la promo"').toHaveCount(0);
+      // Paso 5 — obligatorios en orden y sin huecos.
+      const o = await shelf.ordenDeSlots();
+      expect(o.precios!, 'precios debajo de la galería').toBeGreaterThan(o.imagen!);
+      expect(o.nombre!, 'marca+nombre debajo de los precios').toBeGreaterThan(o.precios!);
+      expect(o.agregar!, '"Agregar" al final').toBeGreaterThan(o.nombre!);
+      expect(o.favoritos, 'favoritos presente').not.toBeNull();
+      expect(await shelf.placeholdersVaciosBajoElNombre(), 'sin espacios vacíos en los slots ausentes').toBe(0);
+      await listado.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C59-M-013 · Estados del shelf para producto sin stock (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C59-M-013';
+      test.setTimeout(180000);
+      // Paso 1 — shelf de {SKU_PROMO_SIN_STOCK_TOTAL} (sin stock, con promo 3x2) en su listado.
+      const sku = tokenExigido(testData, 'SKU_PROMO_SIN_STOCK_TOTAL');
+      const { listado, shelf } = await shelfDelSkuDeclarado(page, sku);
+      await listado.capturarEvidencia(cp, 1, 'shelf del producto sin stock', { elemento: shelf.root });
+      // Pasos 2-5.
+      await verificarSinStock(shelf);
+      await listado.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C59-M-014 · Abrir modal de productos similares (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C59-M-014';
+      test.setTimeout(180000);
+      // Pasos 1-2 — "Ver similares" en el shelf de {SKU_PROMO_SIN_STOCK_TOTAL}.
+      const sku = tokenExigido(testData, 'SKU_PROMO_SIN_STOCK_TOTAL');
+      const { listado, shelf } = await shelfDelSkuDeclarado(page, sku);
+      await expect(shelf.verSimilares, 'botón "Ver similares"').toBeVisible();
+      await listado.capturarEvidencia(cp, 2, 'botón Ver similares', { elemento: shelf.root });
+      // Pasos 3-4 — tap y el modal de similares.
+      await shelf.verSimilares.click();
+      const modal = await new ModalSimilares(page).esperarAbierto();
+      await expect(modal.titulo, 'se despliega el modal de productos similares').toBeVisible();
+      await page.waitForTimeout(1500);
+      await listado.capturarEvidencia(cp, 4, 'modal de productos similares');
+      await listado.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C59-M-017 · Marcar como favorito desde el shelf (Mobile)', { tag: '@otp' }, async ({ page, testData }) => {
+      const cp = 'TC-B2C59-M-017';
+      test.setTimeout(300000);
+      // Precondición — sesión con {COMPRADOR_SIN_MEMBRESIA_USER} y la PLP declarada.
+      const plp = await abrirPLP(page, testData);
+      await loginConOtp(page, tokenExigido(testData, 'COMPRADOR_SIN_MEMBRESIA_USER'));
+      await abrirPLP(page, testData);
+      // Paso 2 — un shelf que todavía no es favorito de la cuenta.
+      const shelf = await primerShelf(page, async (s) => (await s.favoritos.count()) > 0);
+      if (!shelf) throw new Error('PRECONDICION_NO_DISPONIBLE: todos los productos de la PLP ya son favoritos de la cuenta');
+      await shelf.root.scrollIntoViewIfNeeded();
+      // La tarjeta se vuelve a ubicar por su SKU (el nombre puede repetirse entre productos parecidos).
+      const href = (await shelf.root.locator('a[href*=".html"]').first().getAttribute('href')) ?? '';
+      const sku = href.match(/\/([^/]+)\.html/)?.[1] ?? '';
+      if (!sku) throw new Error('PRECONDICION_NO_DISPONIBLE: el shelf elegido no expone el SKU en su enlace');
+      const tarjeta = () => ShelfProducto.porSku(page, sku).root.first();
+      const fav = tarjeta().locator('button[aria-label$="favoritos"]').first();
+      await expect(fav).toHaveAttribute('aria-label', 'Guardar en favoritos');
+      await plp.capturarEvidencia(cp, 2, 'shelf antes de marcar favorito', { elemento: shelf.root });
+      // Pasos 3-4 — tap en el corazón: el ícono cambia de estado.
+      await fav.click();
+      try {
+        await expect(fav, 'el ícono pasa a "Quitar de favoritos"').toHaveAttribute('aria-label', 'Quitar de favoritos', { timeout: 15000 });
+        await expect(fav, 'aria-pressed=true').toHaveAttribute('aria-pressed', 'true');
+        await plp.capturarEvidencia(cp, 4, 'icono de favorito marcado', { elemento: tarjeta() });
+      } finally {
+        // Restaurar: la cuenta es compartida, se desmarca el favorito.
+        if ((await fav.getAttribute('aria-label').catch(() => null)) === 'Quitar de favoritos') {
+          await fav.click();
+          await expect(fav).toHaveAttribute('aria-label', 'Guardar en favoritos', { timeout: 15000 }).catch(() => {});
+        }
+      }
+      await plp.capturarEvidencia(cp);
+    });
+
+    test("TC-B2C59-M-018 · Ocultar 'Combina la promo' en mecanica Completa la promo (Mobile)", async ({ page, testData }) => {
+      const cp = 'TC-B2C59-M-018';
+      test.setTimeout(180000);
+      // Pasos 1-2 — shelf de {SKU_COMPLETAR_PROMO} (Completa la promo, sin CLP1) en su PLP.
+      const sku = tokenExigido(testData, 'SKU_COMPLETAR_PROMO');
+      const { listado, shelf } = await shelfDelSkuDeclarado(page, sku);
+      exigirStock(await shelf.agregar.count(), sku);
+      await listado.capturarEvidencia(cp, 2, 'shelf con Completa la promo', { elemento: shelf.root });
+      // Paso 3 — sin "Combina la promo" y el layout se redistribuye (sin hueco entre nombre y Agregar).
+      await expect(shelf.combinaLaPromo, 'sin botón "Combina la promo"').toHaveCount(0);
+      expect(await shelf.placeholdersVaciosBajoElNombre(), 'el espacio se redistribuye (sin hueco)').toBe(0);
+      await listado.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C59-M-022 · Sin truncamiento cuando el texto esta dentro del limite de 40 caracteres (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C59-M-022';
+      test.setTimeout(180000);
+      // Pasos 1-2 — en {PLP_URL_NxM}, un shelf con "Marca | Nombre" de 40 caracteres o menos.
+      const plp = new PLPCategoriaPage(page, rutaDe(tokenExigido(testData, 'PLP_URL_NxM')));
+      await plp.goto();
+      await expect(ShelfProducto.todos(page).first()).toBeVisible({ timeout: 60000 });
+      await page.waitForLoadState('networkidle', { timeout: 60000 }).catch(() => {});
+      const shelf = await primerShelf(page, nombreDeHasta(40));
+      if (!shelf) throw new Error('PRECONDICION_NO_DISPONIBLE: {PLP_URL_NxM} no ofrece un producto con nombre de 40 caracteres o menos');
+      await shelf.root.scrollIntoViewIfNeeded();
+      // Pasos 3-4 — texto completo, sin "...", marca primero con "|".
+      const nombre = await shelf.nombreRenderizado();
+      expect(nombre.largo, 'el nombre está dentro del límite').toBeLessThanOrEqual(40);
+      expect(nombre.conElipsis, 'sin puntos suspensivos').toBe(false);
+      expect(nombre.texto, 'separador "|" entre marca y descripción').toContain(' | ');
+      expect(nombre.texto.startsWith(nombre.marca), 'la marca abre el texto').toBe(true);
+      expect((await shelf.recorteDelNombre()).recortadoVisualmente, 'sin recorte visual').toBe(false);
+      await plp.capturarEvidencia(cp, 3, `nombre completo de ${nombre.largo} caracteres`, { elemento: shelf.root });
+      await plp.capturarEvidencia(cp);
     });
   });
 });

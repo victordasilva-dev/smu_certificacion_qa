@@ -1,6 +1,6 @@
 {
   "flow": "pdp-bloque-de-precios",
-  "last_updated": "2026-10-07T21:00:00Z",
+  "last_updated": "2026-12-03T16:00:00Z",
   "version": 2,
   "description": "Bloque de precios de la PDP y de la tarjeta de producto: precio lista, precio de oferta con 'Antes' tachado y badge de %, precio de socio (rombo), precios compuestos NxM / NxPrecio, PPUM por precio, y el boton 'Combina la promo' con su drawer.",
   "source": {
@@ -94,7 +94,15 @@
     "CORRIDA 2026-10-09 (SKU declarados): 652899 sin promo -> solo '$990' 24px, sin PPUM. 178089 oferta: badge '23%' bg rgb(255,229,114), '$1.200' 24px + PPUM, 💎 '$1.200', y '$1.550' tachado 12px AL FINAL y SIN 'Antes' -> bug B2C-1162 (M-002, M-009). 664214001 NxM+socio: compuesto 18px < '$2.550 c/u' 24px y 💎 en 2.º lugar -> comentado en B2C-1141 (M-010). 666200 'Combina la promo' abre drawer '0 / 2 productos' (PDPPage.combinaLaPromo / drawerCombinaLaPromo). El bloque es igual logueado (membresia) que como invitado. PDPPage.marcasDeOferta() da tachados, badge y 'Antes'.",
     "APP Android v1.0.7 (B2C-51 APP, 2026-10-16, invitado): POM tests-app/pages/PDPScreen.ts (bloqueDePrecios lee el árbol entre 'Guardar en listas' y 'Agregar'). 652899 '$990' solo; 178089 '23%' (amarillo) '$1.200' '($6.000 x Kg)' 'Antes: $1.550' tachado (en la app SÍ dice 'Antes', a diferencia de la web B2C-1162); el precio oferta va en color oscuro estándar.",
     "APP: 642688 ({SKU_PRECIO_BE}) muestra tercer precio '$757' con badge 'u' turquesa (Unipay), no Banco Estado; 674114 ({SKU_PRECIO_UNIPAY}) y 661945 ({SKU_OFERTA_UNIPAY}) sin precio especial. La PDP web de 642688 no carga el producto.",
-    "APP: el TextView de 'Antes: $X' ocupa todo el ancho (996 px): el tachado se mide como tramo continuo de >=60 px (tests-app/support/pixeles.ts tieneTachado). 'Combina la promo' es texto del botón de la PDP y título del drawer: reconocer el drawer por 'N / M productos'."
+    "APP: el TextView de 'Antes: $X' ocupa todo el ancho (996 px): el tachado se mide como tramo continuo de >=60 px (tests-app/support/pixeles.ts tieneTachado). 'Combina la promo' es texto del botón de la PDP y título del drawer: reconocer el drawer por 'N / M productos'.",
+    "CORRIDA 2026-12-03 (B2C-51 SP1, 15 TC pendientes): 12 Aprobado, 3 Rechazado (D-003 -> comentario en B2C-1141; M-011 y M-012 -> bug B2C-1666). PDPPage.preciosClasificados() / ShelfProducto.preciosClasificados() (tests/pages/clasificarPrecios.ts) clasifican cada precio: unipay, bancoestado, membresia (tras 💎), oferta (tras badge %), lista (tachado), compuesto, precio.",
+    "UNIPAY/BE EN LA PDP: el badge y el precio van en UNA hoja de texto ('Unipay $1.190', 'Banco Estado $4.990', 18px) y aparecen como 1er precio SOLO si el producto no tiene precio de Membresia. Con c_diamantePrice + c_unipayPrice (178089, 666200, QA-B2C31-3PRECIOS) la ficha muestra 💎 y no pinta Unipay/BE (B2C-1666). Ademas de la PDP, la imagen lleva una etiqueta 'Precio Unipay' / 'Precio Banco Estado'.",
+    "c_unipayPrice / c_bancoEstadoPrice se VACIAN solos en DEV (paso el 30-nov y otra vez antes del 3-dic). Recarga en BM: Products › <SKU> › Lock › 'Precio Unipay (CLP)' / 'Precio BancoEstado (CLP)' › Apply › Unlock. 2026-12-03 cargados: 674114 unipay 1190, 674831 BE 4990, QA-B2C31-3PRECIOS unipay 2500 + BE 2600, 178089 unipay 1100, 666200 unipay 7000. Verificar con PDPPage.atributosDePrecio(sku) (lee __PRELOADED_STATE__); el SSR cacheado por la CDN de MRT trae los atributos viejos hasta invalidar (b2c mrt env invalidate) o usar ?qa=.",
+    "SHELF DEL SKU (orden PDP vs shelf, D-005/M-011/M-012): buscar /search?q=<3 primeras palabras del nombre>; con el nombre completo la SRP da 'Error: SRP-012'. Fallback: la categoria del breadcrumb. ListadoDelSku.abrirPlp/abrirBusquedaPorNombre colgaron el caso 15 min.",
+    {
+      "date": "2026-12-04",
+      "note": "QA-B2C31-3PRECIOS amanecio otra vez sin c_unipayPrice/c_bancoEstadoPrice y con Precio Diamante 2100 / Mecanica PCT_OFF; la ficha de BM muestra 'Membresia — ultima corrida del job: 2026-12-04T11:00:03Z', asi que un job de membresia reescribe esos campos. Recargar Unipay/BE en BM justo antes de correr. Con los 3 atributos, el SHELF (B2C-62) tampoco muestra MdP: B2C-1675/B2C-1676, relacionado con B2C-1666 (PDP)."
+    }
   ],
   "page_objects": {
     "exists": false,

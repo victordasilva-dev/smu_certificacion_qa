@@ -1,7 +1,7 @@
 {
   "flow": "completa-la-promo",
   "version": 3,
-  "last_updated": "2026-10-19T21:00:00Z",
+  "last_updated": "2026-12-03T16:00:00Z",
   "description": "Promo 'Completa la promo' (B2C-63): toast 'Agrega N y ahorra más' / '¡Completaste la promo!' y barra de progreso al agregar/quitar unidades desde PLP, PDP, modal y Home. Suite 100% Bloqueado Data al 2026-09-28: no se llegó a ver el toast.",
   "source": {
     "suite": "B2C-63",
@@ -55,7 +55,9 @@
     "CUIDADO EN LA PDP: el primer 'Agregar' de #app-main, cuando el producto principal esta sin stock, es el del carrusel 'Productos similares'. En la exploracion eso agrego una salchicha San Jorge al carro de la cuenta; se quito con 'Quitar del carro' y se verifico el carro en 0 tras recargar.",
     "APP Android v1.0.7 (emulador, 2026-10-15, B2C-63 APP): en la SRP (buscar el SKU completo en tab Buscar → product-search) {SKU_COMPLETA_PROMO_2X1}=664214001 muestra cucarda '2x1 a $2.550' y {SKU_COMPLETA_PROMO_3X2}=641229001 '3x2 a $4.900'. Agregar/sumar 1-3 unidades (product-add-<sku>, product-increment-<sku>) NO muestra toast 'Agrega N y ahorra más'/'¡Completaste la promo!' ni barra de progreso, con o sin dirección (Calle Uno 23); tampoco en la PDP (cucarda '2 por 1 a $2.550'). El NxM sí se aplica (Floating Cart 'Te faltan' no sube con la 2ª unidad 2x1). Invitado sin dirección SÍ agrega desde la SRP.",
     "Decisión del usuario 2026-10-15: suite APP a 'Bloqueado' (no Rechazado) porque la tarea APP B2C-366 está en LISTO EN DEVELOPMENT y el APK v1.0.7 es del 06-10; APP-007 Bloqueado Data (cuenta correo vs login RUT). iOS Pendiente; planilla sin archivar y HU sin mover.",
-    "Los SKU de promo no aparecen en la primera pantalla del Home con dirección (carrusel 'Los más vendidos'): los TC de carrusel del Home no tienen aún carrusel verificado."
+    "Los SKU de promo no aparecen en la primera pantalla del Home con dirección (carrusel 'Los más vendidos'): los TC de carrusel del Home no tienen aún carrusel verificado.",
+    "2026-12-03 (B2C-51): QA-B2C31-COMPLETA tiene stock en smu-inventory-cl, smu-inv-uni-581 (Calle Uno 23, La Florida) y desde hoy smu-inv-uni-917 (Camino La Fuente 1589, Las Condes = {DIRECCION_DESPACHO}; registro creado en BM › Inventory › smu-inv-uni-917 › Records › Not in Inventory List › Create, allocation 50).",
+    "TOASTS PDP: '🥺Agrega 2 y ahorra más' (1 un.), 'Agrega 1 y ahorra más' (2 un.), '🎉¡Completaste la promo!' (3 un.), ~3 s cada uno. Si el toast sigue en pantalla, el siguiente REEMPLAZA EL TEXTO del mismo nodo (sin montarse de nuevo): el observador de PDPPage.registrarToasts() mira childList + characterData y sube hasta 4 ancestros. Con playwright-cli no se alcanzan a ver (cada comando tarda ~3 s): instalar un MutationObserver con eval."
   ],
   "page_objects": {
     "exists": false

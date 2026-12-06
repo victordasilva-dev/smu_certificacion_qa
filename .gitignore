@@ -7,6 +7,7 @@ mobilewright-report/
 .env
 .qa/auth/
 .qa/evidence/
+.qa/parches/
 .qa/run/
 .qa/explore/
 .qa/otp/
@@ -44,3 +45,15 @@ tools/
 # scripts locales, salvo el que usa el pipeline (`scripts/*`, no `scripts/`: si no, la excepción no aplica)
 scripts/*
 !scripts/reintentar-ambiente.mjs
+
+# --- No hacen falta para ejecutar las pruebas (web, mobile y app) ---
+# Quedan en la máquina del QA; el repo lleva solo specs, Page/Screen Objects, support, configs,
+# data_ejemplo.json, el script de reintentos y la documentación de uso.
+# Reportes, planillas exportadas y capturas de exploración.
+reportes/
+evidencia-exploracion/
+# Specs de diagnóstico (sondas) sin CP-ID: no son casos de prueba y el CI no debe correrlos.
+tests/zz-*.spec.ts
+tests-app/*-sonda.spec.ts
+# Configuración local de Claude Code.
+.claude/

@@ -11,6 +11,8 @@ export default defineConfig({
   // propio config (mobilewright*.config.ts): quedan fuera de este testDir a propósito, porque
   // sus specs piden un dispositivo y aquí reventarían por falta de fixture.
   testDir: './tests',
+  // Specs de diagnóstico (sondas) sin CP-ID: no son casos de prueba y no corren ni a mano ni en CI.
+  testIgnore: ['**/zz-*.spec.ts', '**/*-sonda.spec.ts'],
   // Playwright escribe sus propios artefactos (trazas, video, captura del fallo) en el outputDir
   // y LO LIMPIA al arrancar la corrida. Por defecto ese directorio es `test-results`, el mismo
   // donde `capturarEvidencia` deja las capturas que alimentan el reporte — es decir, la evidencia

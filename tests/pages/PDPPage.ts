@@ -2,6 +2,7 @@ import { Locator, Page } from '@playwright/test';
 import { BasePage } from './BasePage';
 import { CookieConsentBanner } from './CookieConsentBanner';
 import { HeaderFull } from './HeaderFull';
+import { clasificarPrecios, PrecioClasificado } from './clasificarPrecios';
 
 /**
  * Página de detalle de producto (PDP) — el objeto de la HU B2C-31.
@@ -890,5 +891,84 @@ export class PDPPage extends BasePage {
   /** Nombre del producto tal como lo nombra el carro ("Eliminar <nombre>"): el título de la página. */
   async nombreParaElCarro(): Promise<string> {
     return (await this.page.title()).trim();
+  }
+
+  // ---------------------------------------------------------------- precios especiales (B2C-51)
+
+  /** Los precios de la ficha con su clase (unipay, bancoestado, membresia, oferta, lista…), en orden. */
+  async preciosClasificados(): Promise<PrecioClasificado[]> {
+    return this.core.evaluate(clasificarPrecios);
+  }
+
+  /**
+   * Los atributos de precio especial del producto (`c_unipayPrice`, `c_bancoEstadoPrice`,
+   * `c_diamantePrice`) tal como los serializa la PWA: es como se comprueba la precondición "el SKU
+   * tiene precio Unipay/Banco Estado activo" sin depender de lo que la ficha decida pintar.
+   */
+  async atributosDePrecio(sku: string): Promise<Record<string, number>> {
+    return this.page.evaluate((id) => {
+      const estado = (window as unknown as { __PRELOADED_STATE__?: unknown }).__PRELOADED_STATE__;
+      const out: Record<string, number> = {};
+      const recorrer = (o: unknown, prof: number) => {
+        if (!o || typeof o !== 'object' || prof > 12) return;
+        const r = o as Record<string, unknown>;
+        if (r.id === id) for (const k of ['c_unipayPrice', 'c_bancoEstadoPrice', 'c_diamantePrice']) if (typeof r[k] === 'number') out[k] = r[k] as number;
+        for (const v of Object.values(r)) recorrer(v, prof + 1);
+      };
+      recorrer(estado, 0);
+      return out;
+    }, sku);
+  }
+
+  // ---------------------------------------------------------------- toasts de "Completa la promo" (B2C-51)
+
+  /**
+   * Empieza a registrar los toasts de la mecánica "Completa la promo" ("🥺Agrega N y ahorra más",
+   * "🎉¡Completaste la promo!"). Duran ~3 s y viven fuera de la ficha, así que se registran con un
+   * observador sobre el body desde antes de tocar el stepper.
+   */
+  async registrarToasts(): Promise<void> {
+    await this.page.evaluate(() => {
+      const w = window as unknown as { __qaToasts?: string[] };
+      if (w.__qaToasts) return;
+      w.__qaToasts = [];
+      // El toast puede montarse de nuevo o solo cambiar su texto ("Agrega 2…" → "Agrega 1…") si
+      // sigue en pantalla: se mira el nodo agregado y, para un cambio de texto, sus ancestros.
+      const anotar = (n: Node | null) => {
+        for (let e: Node | null = n, k = 0; e && k < 4; e = e.parentNode, k++) {
+          const t = ((e as HTMLElement).innerText ?? e.textContent ?? '').replace(/\s+/g, ' ').trim();
+          if (t.length > 120) return;
+          if (/ahorra m[aá]s|completaste la promo/i.test(t)) {
+            if (w.__qaToasts!.at(-1) !== t) w.__qaToasts!.push(t);
+            return;
+          }
+        }
+      };
+      new MutationObserver((ms) => {
+        for (const m of ms) {
+          if (m.type === 'characterData') anotar(m.target);
+          else {
+            m.addedNodes.forEach((n) => anotar(n));
+            if (m.addedNodes.length) anotar(m.target);
+          }
+        }
+      }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
+  }
+
+  /** Los toasts registrados desde `registrarToasts()`, en orden de aparición. */
+  async toastsDePromo(): Promise<string[]> {
+    return this.page.evaluate(() => (window as unknown as { __qaToasts?: string[] }).__qaToasts ?? []);
+  }
+
+  /** Espera hasta `ms` a que aparezca un toast que cumpla `patron` después de los `desde` ya vistos. */
+  async esperarToast(patron: RegExp, desde: number, ms = 8000): Promise<string | null> {
+    const fin = Date.now() + ms;
+    while (Date.now() < fin) {
+      const nuevo = (await this.toastsDePromo()).slice(desde).find((t) => patron.test(t));
+      if (nuevo) return nuevo;
+      await this.page.waitForTimeout(200);
+    }
+    return null;
   }
 }

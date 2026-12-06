@@ -20,7 +20,12 @@ import { test } from '@playwright/test';
  * es un impedimento de ambiente (buzón inaccesible, correo demorado), no un defecto del producto,
  * salvo que el TC trate justamente del envío del OTP.
  *
- * `OTP_CODE` en el entorno salta todo esto (una corrida manual con el código a mano).
+ * En una corrida manual, sin agente, el pedido se anuncia en la terminal con el correo y el comando
+ * para responder (`echo <código> > .qa/otp/codigos/<id>.txt`): la persona busca el código en su
+ * buzón y lo escribe ahí. Conviene `--workers=1`, para responder un pedido por vez.
+ *
+ * `OTP_CODE` en el entorno salta todo esto, pero solo sirve si el código ya se conoce antes de que
+ * el caso lo pida (p. ej. un código vigente que el sitio no reenvía): el login envía uno nuevo cada vez.
  */
 
 const RAIZ = path.resolve(process.cwd(), '.qa', 'otp');
@@ -88,6 +93,21 @@ export async function esperarOtp(correo: string, desde: Date, opciones: Opciones
       2,
     ),
     'utf-8',
+  );
+
+  // Corrida manual (sin agente): la persona que corre la suite ve el pedido en la terminal, busca el
+  // código en el correo y lo deja en el archivo de respuesta. El agente lo resuelve igual, por archivos.
+  const rel = path.relative(process.cwd(), respuesta).split(path.sep).join('/');
+  console.log(
+    [
+      '',
+      `┌─ OTP pedido · ${cpId} (${info.project.name})`,
+      `│  Correo: ${correo}  ·  enviado después de las ${desde.toLocaleTimeString()}`,
+      `│  Escribe el código de ${opciones.digitos ?? 6} dígitos en ${rel}, por ejemplo:`,
+      `│    echo 123456 > "${rel}"`,
+      `└─ Esperando hasta ${Math.round(timeout / 60_000)} min (OTP_TIMEOUT_MS para cambiarlo).`,
+      '',
+    ].join('\n'),
   );
 
   const limite = Date.now() + timeout;
