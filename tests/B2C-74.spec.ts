@@ -1455,3 +1455,122 @@ test.describe('B2C-74 — Combina la promo (corrida 2026-11-30, Mobile 390x844)'
     await casoScrollInterno(page, testData, 'TC-74-M-024', false);
   });
 });
+
+// --- Corrida 2026-12-14: apertura desde PDP y carrusel (D/M-031) y uso recurrente (D/M-032) ----
+
+/** Los nombres ("Marca | Nombre") de las variantes del grid, ordenados para comparar aperturas. */
+async function nombresDelGrid(m: CombinaLaPromoModal): Promise<string[]> {
+  await expect(tarjetas(m).nth(1), 'dos o más variantes').toBeVisible({ timeout: 30000 });
+  const total = await tarjetas(m).count();
+  const nombres: string[] = [];
+  for (let i = 0; i < total; i++) {
+    const linea = (await tarjeta(m, i).innerText()).split('\n').map((l) => l.trim()).find((l) => l.includes('|'));
+    if (linea) nombres.push(linea);
+  }
+  return nombres.sort();
+}
+
+async function casoAperturaPdpYCarrusel(page: Page, testData: D, cp: string): Promise<void> {
+  test.setTimeout(400000);
+  const sku = dato(testData, 'SKU_PROMO_COMBINABLE');
+  const ref = sku.replace(/^0+/, '').split('-')[0];
+  await invitado(page, testData, true);
+
+  // Referencia: el modal abierto desde la shelf del listado (PLP declarada o su búsqueda).
+  const desdeListado = await abrirCombinableDeclarado(page, testData);
+  const enListado = await nombresDelGrid(desdeListado.m);
+  await desdeListado.m.cerrarConX();
+
+  // Pasos 1 a 4 — PDP.
+  await page.goto(`/product/${sku}?qa=${Date.now()}`);
+  await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+  expect(page.url(), 'se abre la PDP del producto').toContain(sku);
+  const enPdp = page.getByRole('button', { name: /combina la promo/i }).locator('visible=true').first();
+  await expect(enPdp, 'la PDP muestra "Combina la promo"').toBeVisible({ timeout: 30000 });
+  await enPdp.click();
+  const m1 = modalDe(page);
+  await m1.root.waitFor({ timeout: 30000 });
+  const gridPdp = await nombresDelGrid(m1);
+  await capturarEvidencia(page, cp, 3, 'Combina la promo abierto desde la PDP');
+  await m1.cerrarConX();
+  await expect(m1.root, 'se cierra').toBeHidden({ timeout: 15000 });
+
+  // Pasos 5 a 7 — carrusel.
+  await page.goto(`${dato(testData, 'CARRUSEL_URL')}?qa=${Date.now()}`);
+  await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+  const enCarrusel = ShelfProducto.todos(page).filter({ has: page.locator(`a[href*="${ref}"]`) }).first();
+  for (let i = 0; i < 15 && !(await enCarrusel.isVisible().catch(() => false)); i++) {
+    await page.mouse.wheel(0, 1500);
+    await page.waitForTimeout(800);
+  }
+  exigir(await enCarrusel.isVisible().catch(() => false), `{CARRUSEL_URL} no muestra la shelf de ${sku} en un carrusel`);
+  await enCarrusel.scrollIntoViewIfNeeded();
+  await capturarEvidencia(page, cp, 5, 'shelf del producto en el carrusel');
+  await enCarrusel.getByRole('button', { name: /combina la promo/i }).first().click();
+  const m2 = modalDe(page);
+  await m2.root.waitFor({ timeout: 30000 });
+  const gridCarrusel = await nombresDelGrid(m2);
+  await capturarEvidencia(page, cp, 7, 'Combina la promo abierto desde el carrusel');
+  test.info().annotations.push({ type: 'grid', description: `listado (${desdeListado.origen}) ${enListado.length} · PDP ${gridPdp.length} · carrusel ${gridCarrusel.length}: ${gridPdp.join(' ; ')}` });
+
+  expect(gridPdp, 'desde la PDP: el mismo grid que desde el listado').toEqual(enListado);
+  expect(gridCarrusel, 'desde el carrusel: el mismo grid que desde el listado').toEqual(enListado);
+  await capturarEvidencia(page, cp);
+  await m2.cerrarConX();
+}
+
+async function casoDisminuirRecurrente(page: Page, testData: D, cp: string): Promise<void> {
+  test.setTimeout(400000);
+  await invitado(page, testData, true);
+  const { m, origen } = await abrirCombinableDeclarado(page, testData);
+  test.info().annotations.push({ type: 'origen', description: origen });
+  try {
+    // Paso 2 — N = M+1: M-1 unidades de A y 2 de B (la precondición da M=3 como ejemplo).
+    await agregarDe(m, 0).click();
+    await expect.poll(async () => (await m.progreso())?.n, { timeout: 20000, message: 'primera unidad' }).toBe(1);
+    const M = (await m.progreso())!.m;
+    test.info().annotations.push({ type: 'M', description: String(M) });
+    for (let i = 1; i < M - 1; i++) await pulsar(page, masDe(m, 0));
+    await pulsar(page, agregarDe(m, 1));
+    await pulsar(page, masDe(m, 1));
+    await expect.poll(async () => (await cantidadDe(m, 0)) + (await cantidadDe(m, 1)), { timeout: 20000, message: `N=${M + 1}` }).toBe(M + 1);
+
+    // Paso 3 — nuevo tramo: 1 de M segmentos.
+    await expect.poll(async () => (await m.progreso())?.n, { timeout: 20000, message: `contador 1 / ${M}` }).toBe(1);
+    await expect.poll(() => llenos(m), { timeout: 10000, message: '1 segmento lleno' }).toBe(1);
+    await capturarEvidencia(page, cp, 3, `N=${M + 1}: nuevo tramo con 1 de ${M}`);
+
+    // Pasos 4 y 5 — "−" en B: N = M, promo completa.
+    await pulsar(page, menosDe(m, 1));
+    await expect.poll(() => llenos(m), { timeout: 20000, message: `barra completa (${M} segmentos)` }).toBe(M);
+    await capturarEvidencia(page, cp, 5, `N=${M}: promo completada`);
+
+    // Pasos 6 y 7 — "−" en A: N = M-1.
+    await pulsar(page, menosDe(m, 0));
+    const aviso = toast(page).filter({ hasText: /agrega 1 y ahorra m[áa]s/i }).first();
+    await expect(aviso, 'toast "Agrega 1 y ahorra más"').toBeVisible({ timeout: 15000 });
+    await expect.poll(async () => (await m.progreso())?.n, { timeout: 20000, message: `contador ${M - 1} / ${M}` }).toBe(M - 1);
+    await expect.poll(() => llenos(m), { timeout: 10000, message: `${M - 1} segmentos llenos` }).toBe(M - 1);
+    await expect(m.contador, `el contador dice "${M - 1} / ${M} productos"`).toContainText(new RegExp(`${M - 1}\\s*/\\s*${M}\\s*productos`, 'i'));
+    await capturarEvidencia(page, cp, 7, `N=${M - 1}: ${M - 1} de ${M} y toast`);
+    await capturarEvidencia(page, cp);
+  } finally {
+    await m.cerrarConX().catch(() => {});
+    await (await new CarroPage(page).goto()).vaciar().catch(() => {});
+  }
+}
+
+for (const [vp, sufijo, L] of [
+  [DESKTOP, 'Desktop', 'D'],
+  [{ ...MOBILE, hasTouch: true }, 'Mobile', 'M'],
+] as const) {
+  test.describe(`B2C-74 — Combina la promo (corrida 2026-12-14, ${sufijo})`, () => {
+    test.use(vp);
+    test(`TC-74-${L}-031 · Apertura de 'Combina la Promo' desde la PDP y desde un carrusel (${sufijo})`, async ({ page, testData }) => {
+      await casoAperturaPdpYCarrusel(page, testData, `TC-74-${L}-031`);
+    });
+    test(`TC-74-${L}-032 · Disminuir unidades después de completar una promo recurrente (${sufijo})`, async ({ page, testData }) => {
+      await casoDisminuirRecurrente(page, testData, `TC-74-${L}-032`);
+    });
+  });
+}
