@@ -14,16 +14,16 @@ import { MenuCuenta } from './pages/MenuCuenta';
 import { CarroPage } from './pages/CarroPage';
 import { SRPPage } from './pages/SRPPage';
 import { AgotarseModal } from './pages/AgotarseModal';
+import { ShelfCarro } from './pages/ShelfCarro';
 
 /**
  * B2C-26 — Setear método de entrega con Despacho a domicilio (planilla SP2, 59 TC).
  *
  * Quedan sin `test()` (ver la Observación de cada fila):
- * - Bloqueado Data: D-004 (paso logueado sin cuenta declarada), D-007 (conceder la ubicación sin
- *   {LATITUD_DESPACHO}/{LONGITUD_DESPACHO}), D-011 (sin dirección sin SLA ni SKU para el carro),
- *   D-013 y M-031 (dirección a setear no declarada), M-006 (comuna a buscar no declarada), M-024
- *   (dirección guardada sin ventanas), M-025 (SKU del carro) y M-034 ({COMPRADOR_USER} no declarado).
- * - Bloqueado: M-014 (denegar en el prompt nativo: Playwright no lo muestra, niega al instante).
+ * - Bloqueado Data: D-004, D-007, D-013 (falta una cuenta con historial y sin dirección activa), M-006,
+ *   M-024 ({DIRECCION_SIN_SLA} hoy tiene horarios) y M-034.
+ * D-011 corre solo los 3 escenarios con data (cierre directo, carro, error de API); M-014 niega el permiso
+ * desde el navegador (sin aviso nativo).
  *
  * Los logueados usan {COMPRADOR_USER} (vhchirinos+comprador) por correo + OTP; la sesión es la
  * de B2C-123/189 (`.qa/auth/b189-user.json`). Correr esos TC con --workers=1: comparten cuenta.
@@ -179,7 +179,7 @@ async function ventanaNueva(browser: Browser, page: Page, testData: LoadedTestDa
 
 /** Lo que muestra el Store Locator del header, en una línea. */
 async function textoHeader(page: Page): Promise<string> {
-  return ((await new HeaderFull(page).storeLocator.innerText().catch(() => '')) ?? '').replace(/\s+/g, ' ').trim();
+  return ((await new HeaderFull(page).storeLocator.innerText({ timeout: 10000 }).catch(() => '')) ?? '').replace(/\s+/g, ' ').trim();
 }
 
 /** Escribe la dirección letra a letra y verifica que lleguen sugerencias de Google sin Enter. */
@@ -510,6 +510,80 @@ test.describe('B2C-26 — Setear método de entrega con Despacho a domicilio', (
 
     test('TC-B2C26-D-019 · Plus Code de Google se agrega sin problemas [Guest] (Desktop)', async ({ page, testData }) => {
       await plusCode(page, testData, 'TC-B2C26-D-019');
+    });
+
+    // Corre los escenarios de D-011 que tienen data: con cobertura y SLA sin carro, con carro y error de API.
+    // «Sin cobertura» y «sin SLA» quedan fuera: T-551 ya no está entre las guardadas y {DIRECCION_SIN_SLA} hoy
+    // tiene horarios (ver la Observación de la fila).
+    test('TC-B2C26-D-011 · Elegir una guardada: cierre directo, flujo con carro y error de API [Logueado] (Desktop)', { tag: '@otp' }, async ({ page, testData }) => {
+      const cp = 'TC-B2C26-D-011';
+      test.setTimeout(900000);
+      await iniciarSesion(page, testData);
+      await vaciarCarro(page);
+      // Punto de partida: «Casa» (Calle Uno 23, La Florida) activa. «Camino La Fuente 1589» (Las Condes) la
+      // abastece otra tienda, así que el cambio con carro dispara el aviso de B2C-122 (CA1) y no su CA2.
+      await asegurarCasa(page, testData);
+
+      // 1. Con carrito ({SKU_BASICO}, agregado con «Casa»: en la tienda de Las Condes no se ofrece): deriva a B2C-122 (vía B2C-144) y «No, gracias» no cambia nada.
+      await ShelfCarro.agregarDesdeBusqueda(page, token(testData, 'SKU_BASICO')!);
+      let home = await new PaginaHabilitada(page).goto();
+      const antes2 = await home.header.esperarDireccionEnStoreLocator();
+      await home.header.storeLocator.click();
+      let modal = await new MetodoEntregaModal(page).esperarAbierto();
+      await expect(modal.tituloDireccionesGuardadas).toBeVisible({ timeout: 30000 });
+      await modal.elegirGuardada('Camino La Fuente 15…');
+      const agotarse = new AgotarseModal(page);
+      await expect(agotarse.root, 'con carrito: «Algunos productos podrían agotarse» (B2C-144 → B2C-122)').toBeVisible({ timeout: 30000 });
+      await capturarEvidencia(page, cp, 2, 'con carrito: flujo B2C-122');
+      await agotarse.botonNo.click();
+      await agotarse.root.waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {});
+      await new PaginaHabilitada(page).goto();
+      expect(await new HeaderFull(page).esperarDireccionEnStoreLocator(), '«No, gracias» mantiene la dirección').toBe(antes2);
+      await vaciarCarro(page);
+
+      // 2. Con cobertura y SLA, sin carro: cierre directo, sin PIN ni OTP.
+      home = await new PaginaHabilitada(page).goto();
+      const inicial = await home.header.esperarDireccionEnStoreLocator().catch(() => '');
+      await home.header.storeLocator.click();
+      modal = await new MetodoEntregaModal(page).esperarAbierto();
+      await expect(modal.tituloDireccionesGuardadas).toBeVisible({ timeout: 30000 });
+      await modal.capturarModal(cp, 1, `guardadas (activa en el header: «${inicial}»)`);
+      const destino1 = 'Camino La Fuente 15…';
+      const desde = marcaOtp();
+      await modal.elegirGuardada(destino1);
+      const pidioOtp = await modal.modalOtp.waitFor({ state: 'visible', timeout: 12000 }).then(() => true, () => false);
+      if (pidioOtp) await capturarEvidencia(page, cp, 1, 'se pidió OTP');
+      expect.soft(pidioOtp, `elegir «${destino1}» no pide PIN ni OTP`).toBe(false);
+      if (pidioOtp) await otpSiAparece(page, testData, desde, 5000);
+      await expect(modal.root, 'el modal se cierra').toBeHidden({ timeout: 30000 });
+      await expect.poll(() => textoHeader(page), { timeout: 30000, message: 'el header cambia a la guardada elegida' }).not.toBe(inicial);
+      const tras1 = await textoHeader(page);
+      await capturarEvidencia(page, cp, 1, `cierre directo: «${tras1}»`);
+
+      // 3. Error de API al aplicar: toast y se mantiene la dirección anterior.
+      home = await new PaginaHabilitada(page).goto();
+      const antes3 = await home.header.esperarDireccionEnStoreLocator();
+      await home.header.storeLocator.click();
+      modal = await new MetodoEntregaModal(page).esperarAbierto();
+      await expect(modal.tituloDireccionesGuardadas).toBeVisible({ timeout: 30000 });
+      await page.route(/\/smu-delivery\/v1\/organizations\/[^/]+\/apply/, (route) =>
+        route.request().method() === 'POST'
+          ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"title":"simulado"}' })
+          : route.continue(),
+      );
+      const aplicaciones: number[] = [];
+      page.on('response', (r) => { if (/\/smu-delivery\/v1\/organizations\/[^/]+\/apply/.test(r.url()) && r.request().method() === 'POST') aplicaciones.push(r.status()); });
+      const toast = modal.toastErrorCambio.waitFor({ state: 'visible', timeout: 30000 }).then(() => true, () => false);
+      await modal.elegirGuardada('Casa');
+      const vioToast = await toast;
+      test.info().annotations.push({ type: 'apply', description: `POST apply: ${aplicaciones.join(', ') || 'ninguno'}` });
+      expect(vioToast, `toast «no pudimos cambiar tu dirección» (POST apply: ${aplicaciones.join(', ') || 'ninguno'})`).toBe(true);
+      await capturarEvidencia(page, cp, 3, 'error de API: toast');
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      expect(await new HeaderFull(page).esperarDireccionEnStoreLocator(), 'se mantiene la dirección anterior').toBe(antes3);
+      await capturarEvidencia(page, cp);
+      test.info().annotations.push({ type: 'escenarios', description: `inicial «${inicial}» → «${tras1}»; con carro desde «${antes2}»; error de API desde «${antes3}»` });
     });
   });
 
@@ -977,6 +1051,86 @@ test.describe('B2C-26 — Setear método de entrega con Despacho a domicilio', (
     test('TC-B2C26-M-040 · Plus Code de Google se agrega sin problemas [Guest] (Mobile)', async ({ page, testData }) => {
       await plusCode(page, testData, 'TC-B2C26-M-040');
     });
+
+    test('TC-B2C26-M-014 · Denegar el permiso de ubicación vuelve a «Elige tu método de entrega» sin cambios [Guest] (Mobile)', async ({ page }) => {
+      const cp = 'TC-B2C26-M-014';
+      const home = await new PaginaHabilitada(page).goto();
+      await home.cookies.aceptarSiAparece();
+      const antes = await textoHeader(page);
+      await home.header.storeLocator.click();
+      const modal = await new MetodoEntregaModal(page).esperarAbierto();
+      await modal.capturarModal(cp, 4, '«Elige tu método de entrega» en Despacho a domicilio');
+      // El navegador automatizado no muestra el aviso nativo: niega el permiso al instante, que es la misma
+      // respuesta (PERMISSION_DENIED) que recibe el sitio cuando el usuario toca «Denegar».
+      await modal.tocarUbicacionActual();
+      await expect(modal.modalPermisos, 'modal de permisos').toBeVisible({ timeout: 20000 });
+      await capturarEvidencia(modal.modalPermisos, cp, 6, 'modal de permisos con el permiso negado');
+      await page.waitForTimeout(8000);
+      await capturarEvidencia(page, cp, 8, '8 s después de negar el permiso');
+      const seCerro = await modal.modalPermisos.isHidden();
+      expect.soft(seCerro, 'tras negar el permiso el modal de permisos se cierra solo (CA9b)').toBe(true);
+      if (!seCerro) await modal.cerrarModalPermisos();
+      await expect(modal.encabezado, 'vuelve a «Elige tu método de entrega»').toBeVisible();
+      expect((await modal.estiloTab(modal.tabDespachoDomicilio)).activa, 'Despacho a domicilio sigue seleccionada').toBe(true);
+      await expect(modal.campoBusqueda, 'sin dirección escrita').toHaveValue('');
+      await modal.capturarModal(cp);
+      await modal.botonCerrar.click();
+      await modal.root.waitFor({ state: 'hidden', timeout: 15000 });
+      expect(await textoHeader(page), 'sin dirección seteada: el header no cambió').toBe(antes);
+    });
+
+    test('TC-B2C26-M-025 · Elegir una guardada con productos en el carro inicia el flujo de B2C-122 [Logueado] (Mobile)', { tag: '@otp' }, async ({ page, testData }) => {
+      const cp = 'TC-B2C26-M-025';
+      test.setTimeout(600000);
+      await iniciarSesion(page, testData);
+      await vaciarCarro(page);
+      // «Casa» (La Florida) activa y destino «Camino La Fuente 1589» (Las Condes): otra tienda abastecedora.
+      await asegurarCasa(page, testData);
+      await ShelfCarro.agregarDesdeBusqueda(page, token(testData, 'SKU_BASICO')!);
+      const home = await new PaginaHabilitada(page).goto();
+      const antes = await home.header.esperarDireccionEnStoreLocator().catch(() => '');
+      await capturarEvidencia(page, cp, 2, `Home con «${antes}» y producto en el carro`);
+      await home.header.storeLocator.click();
+      const modal = await new MetodoEntregaModal(page).esperarAbierto();
+      await expect(modal.tituloDireccionesGuardadas, 'lista de direcciones guardadas').toBeVisible({ timeout: 30000 });
+      await modal.capturarModal(cp, 4, 'dirección activa y guardadas');
+      const destino = 'Camino La Fuente 15…';
+      await modal.elegirGuardada(destino);
+      const agotarse = new AgotarseModal(page);
+      await expect(agotarse.root, `flujo B2C-122 (vía B2C-144) al elegir «${destino}»`).toBeVisible({ timeout: 30000 });
+      await capturarEvidencia(page, cp, 6, '«Algunos productos podrían agotarse» (B2C-144 → B2C-122)');
+      await capturarEvidencia(page, cp);
+      await agotarse.botonNo.click();
+      await agotarse.root.waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {});
+      await vaciarCarro(page);
+    });
+
+    test('TC-B2C26-M-031 · El header del logueado sin historial muestra la dirección seteada en la sesión [Logueado] (Mobile)', { tag: '@otp' }, async ({ page, testData }) => {
+      const cp = 'TC-B2C26-M-031';
+      test.setTimeout(900000);
+      const correoM = token(testData, 'COMPRADOR_MEMBRESIA_USER')!.split('/')[0].trim();
+      const direccion = token(testData, 'DIRECCION_DESPACHO')!;
+      const home = await sesionMovilDe(page, correoM, 'b26-membresia-m');
+      await capturarEvidencia(page, cp, 2, `Home con «${await textoHeader(page)}»`);
+      await home.header.storeLocator.click();
+      const modal = await new MetodoEntregaModal(page).esperarAbierto();
+      await modal.campoBusqueda.click();
+      await modal.campoBusqueda.pressSequentially(direccion, { delay: 50 });
+      await modal.sugerencias.filter({ hasText: sugerenciaDe(direccion) }).first().waitFor({ state: 'visible', timeout: 30000 });
+      await modal.sugerencias.filter({ hasText: sugerenciaDe(direccion) }).first().click();
+      await expect(modal.confirmacionPin, 'B2C-99').toBeVisible({ timeout: 30000 });
+      const desde = marcaOtp();
+      await confirmarDetalles(modal);
+      await otpDe(page, correoM, desde, 45000);
+      const enHeader = await home.header.esperarDireccionEnStoreLocator(45000);
+      await capturarEvidencia(page, cp, 4, `header: «${enHeader}»`);
+      expect(enHeader, 'el header muestra la dirección seteada').toMatch(new RegExp(escapar(partes(direccion).calle), 'i'));
+      await home.header.storeLocator.click();
+      const m = await new MetodoEntregaModal(page).esperarAbierto();
+      await expect(m.direccionActiva, 'la dirección seteada figura como activa').toContainText(new RegExp(escapar(partes(direccion).calle), 'i'), { timeout: 30000 });
+      await m.capturarModal(cp, 6, 'modal con la dirección activa');
+      await capturarEvidencia(page, cp);
+    });
   });
 });
 
@@ -1125,4 +1279,55 @@ async function plusCode(page: Page, testData: LoadedTestData, cp: string): Promi
   await expect(page.getByText(/ups, algo sali|error/i).locator('visible=true'), 'sin mensajes de error').toHaveCount(0);
   await capturarEvidencia(home.header.barraDelSitio, cp, 10, `header: «${enHeader}»`);
   await capturarEvidencia(page, cp);
+}
+
+/** Deja el carro vacío. */
+async function vaciarCarro(page: Page): Promise<void> {
+  const carro = await new CarroPage(page).goto();
+  await expect(carro.carroVacio.or(carro.totalUnidades)).toBeVisible({ timeout: 30000 });
+  if (!(await carro.carroVacio.isVisible())) await carro.vaciar();
+  await expect(carro.carroVacio, 'carro vacío').toBeVisible({ timeout: 30000 });
+}
+
+/** Responde el OTP «Autenticación requerida» de otra cuenta si aparece en `espera` ms. */
+async function otpDe(page: Page, correoCuenta: string, desde: Date, espera = 15000): Promise<boolean> {
+  const modal = new MetodoEntregaModal(page);
+  const fin = Date.now() + espera;
+  while (Date.now() < fin) {
+    if (await modal.modalOtp.isVisible().catch(() => false)) {
+      const login = new LoginModal(page);
+      await login.primerDigito.fill(await esperarOtp(correoCuenta, desde, { digitos: 6 }));
+      const validar = page.getByRole('button', { name: /^(validar|continuar)$/i }).locator('visible=true').first();
+      if (await validar.isVisible().catch(() => false)) await validar.click().catch(() => {});
+      await modal.modalOtp.waitFor({ state: 'hidden', timeout: 30000 });
+      return true;
+    }
+    await page.waitForTimeout(500);
+  }
+  return false;
+}
+
+/** Sesión móvil de otra cuenta (correo + OTP, botón «Validar»), con storageState propio. */
+async function sesionMovilDe(page: Page, correoCuenta: string, archivo: string): Promise<PaginaHabilitada> {
+  const ruta = path.resolve(`.qa/auth/${archivo}.json`);
+  if (fs.existsSync(ruta)) await page.context().addCookies(JSON.parse(fs.readFileSync(ruta, 'utf-8')).cookies ?? []);
+  const home = await new PaginaHabilitada(page).goto();
+  await home.cookies.aceptarSiAparece();
+  const login = new LoginModal(page);
+  await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+  if (await login.disparador.first().isVisible().catch(() => false)) {
+    const desde = marcaOtp();
+    await login.pedirCodigo(correoCuenta);
+    await login.primerDigito.fill(await esperarOtp(correoCuenta, desde, { digitos: 6 }));
+    await page.getByRole('button', { name: /^(validar|continuar)$/i }).locator('visible=true').first().click();
+    await login.primerDigito.waitFor({ state: 'hidden', timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(3000);
+  }
+  await login.descartarPasskey();
+  // Tras el login en Mobile el sitio lleva a «Mi cuenta»: se vuelve al Home.
+  const inicio = await new PaginaHabilitada(page).goto();
+  await expect(inicio.header.saludo, 'sesión iniciada').toBeVisible({ timeout: 30000 });
+  fs.mkdirSync(path.dirname(ruta), { recursive: true });
+  await page.context().storageState({ path: ruta });
+  return inicio;
 }

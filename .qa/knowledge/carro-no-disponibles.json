@@ -1,8 +1,8 @@
 {
   "flow": "carro-no-disponibles",
-  "version": 1,
-  "last_updated": "2026-10-14T23:00:00Z",
-  "description": "Carro (/cart) con ítems no disponibles: CTA Reemplazar (abre modal-ver-similares, B2C-40) y link Eliminar (B2C-39). Sin spec todavía: los 20 TC quedaron Bloqueado Data el 2026-10-12 y otra vez el 2026-10-14 (SKU con stock).",
+  "version": 2,
+  "last_updated": "2026-12-11T17:00:00Z",
+  "description": "Carro (/cart) con ítems no disponibles (B2C-37 CA3–CA6, B2C-39, B2C-40). POM tests/pages/CarroSecciones.ts; casos en tests/B2C-37.spec.ts (prepararNoDisponible).",
   "source": {
     "suite": "B2C-39",
     "hu": "B2C-39",
@@ -24,6 +24,31 @@
         "description": "CTA resumen: 'Mínimo de compra $20.000' (disabled) bajo el subtotal",
         "selector": "getByRole(button,{name:/mínimo de compra|continuar/i})",
         "type": "getByRole"
+      },
+      {
+        "description": "Encabezado disponibles: button con 'Mis productos N unidades', aria-expanded",
+        "selector": "main getByRole(button).filter(hasText /^Mis productos/)",
+        "type": "getByRole"
+      },
+      {
+        "description": "Encabezado no disponibles: button 'Productos no disponibles N producto' + chevron con texto accesible 'Colapsar'/'Expandir', aria-expanded",
+        "selector": "main getByRole(button).filter(hasText /Productos no disponibles/)",
+        "type": "getByRole"
+      },
+      {
+        "description": "Mobile: cada sección cierra con button 'Mostrar más' / 'Mostrar menos'",
+        "selector": "section getByRole(button).filter(hasText /^Mostrar (más|menos)$/)",
+        "type": "getByRole"
+      },
+      {
+        "description": "Carrusel colapsado: img por producto + tile '+N' con aria-label 'y N productos más'",
+        "selector": "getByLabel(/^y \\d+ productos? más$/)",
+        "type": "getByLabel"
+      },
+      {
+        "description": "Ítem no disponible: badge 'Pronto disponible' (bg rgb(238,238,238)), nombre, 'Faltantes: N un', button 'Reemplazar', button 'Eliminar <nombre>'; overlay div absoluto rgba(255,255,255,0.5) sobre la imagen 90x90",
+        "selector": "CarroSecciones.itemNoDisponible(nombre)",
+        "type": "POM"
       }
     ],
     "fallback": [],
@@ -39,13 +64,51 @@
     "2026-10-12: {SKU_NO_DISPONIBLE_2}=000000000000966668-KG (Pan marraqueta granel Amada Masa) SÍ está 'Pronto disponible' con 'Ver similares' en Unimarc Los Leones.",
     "Como invitado 'Agregar' en la SRP suma al carro sin pedir dirección ni tienda.",
     "2026-10-14: con Retiro en tienda Unimarc Los Leones, {SKU_NO_DISPONIBLE}=000000000400254005-UN y {SKU_NO_DISPONIBLE_2}=000000000000966668-KG muestran \"Agregar\" en /search?q=<sku> (ambos con stock; el segundo ya no está \"Pronto disponible\").",
-    "2026-10-16 (B2C-39 APP, Android v1.0.7): invitado con retiro en Unimarc Los Leones -> {SKU_NO_DISPONIBLE}=400254005 aparece con 'Agregar' en Buscar (con stock). Las 10 filas APP a Bloqueado Data (9 además por login con correo)."
+    "2026-10-16 (B2C-39 APP, Android v1.0.7): invitado con retiro en Unimarc Los Leones -> {SKU_NO_DISPONIBLE}=400254005 aparece con 'Agregar' en Buscar (con stock). Las 10 filas APP a Bloqueado Data (9 además por login con correo).",
+    "2026-12-10: CAMBIAR DE TIENDA con el ítem en el carro NO lo deja como no disponible: el sitio lo QUITA del carro (cuenta logueada e invitado; se fueron QA-B2C35-01 y dos productos reales). Así no se llega a la precondición.",
+    "2026-12-10: SÍ funciona bajar el stock con el ítem ya en el carro: QA-B2C35-01 con registro en smu-inv-uni-333 (Unimarc Los Leones, store 333) allocation 50 -> agregar en retiro Los Leones -> BM allocation 0 (confirmar 'Reset Allocation' -> Yes) -> el carro muestra 'Productos no disponibles · 1 producto'. QA-B2C35-01 NO tenía registro en 333 antes (restaurar = borrar el registro).",
+    "2026-12-10: la primera carga del carro tras el cambio de stock abrió el drawer 'Están de vuelta' (Entendido) diciendo que el ítem volvió a estar disponible, aunque BM y la PDP decían 0; en las cargas siguientes quedó estable como no disponible.",
+    "2026-12-10: al cargar, tanto en Desktop como en Mobile, la sección de disponibles aparece EXPANDIDA (aria-expanded=true / 'Mostrar menos'), no colapsada con carrusel.",
+    "2026-12-10: cambiar a retiro con sesión iniciada pide OTP ('Autenticación requerida', 6 dígitos, válido 5 min).",
+    "2026-12-10: el encabezado 'Productos no disponibles' NO trae aria-expanded (vacío): su estado se lee del texto accesible del chevron ('Colapsar' = expandida, 'Expandir' = colapsada). 'Mis productos' sí trae aria-expanded (aria-controls=cart-available-panel). CarroSecciones.expandida() lo resuelve.",
+    "2026-12-10: el drawer 'Están de vuelta' (data-testid=sf-restock-confirm, botón 'Entendido') aparece al entrar al carro tras CUALQUIER cambio del carro, aunque el ítem siga sin stock; mientras entra se re-renderiza y un clic normal espera 'estable' hasta el timeout: esperar ~800 ms y clic forzado por testid.",
+    "2026-12-10: colapsada, la sección de no disponibles muestra una miniatura placeholder gris (div, no img) cuando el producto no tiene imagen (QA-B2C35-01).",
+    "2026-12-10: sin ítems disponibles el carro no muestra la sección 'Mis productos'.",
+    "2026-12-10: 000000000000675191-UN (Albóndigas Super Pollo, de {SKUS_CARRUSEL}) quedó 'Pronto disponible' en Los Leones a media tarde: D-007/M-008 en Bloqueado Data.",
+    "2026-12-10: bugs B2C-1694/1695/1696 (Subtotal con Unipay) y B2C-1697 (disponibles cargan expandidos; cubre D-006, D-009..012, M-007, M-010..013).",
+    "2026-12-11 (B2C-46): tras cambiar la allocation en BM, la PDP refleja el stock en ~25-60 s; el carro con sesión lo marca no disponible apenas la PDP lo hace. B2C-46.spec.ts esperarStockEnPDP() consulta la PDP antes de mirar el carro.",
+    "2026-12-11 (B2C-46 D-002): como INVITADO el carro NO marca como no disponible un ítem con allocation 0 (PDP en «Pronto disponible»), ni tras ~6 min de recargas. Con sesión sí. D-002 en Bloqueado.",
+    "2026-12-11: modal «Están de vuelta»: drawer derecho (Desktop) / bottom sheet (Mobile); título, X, subtítulo «Estos productos volvieron a estar disponibles, los agregamos a tu carro.», ítem con marca|nombre y «N un.», botón «Entendido» data-testid=sf-restock-confirm. POM tests/pages/EstanDeVueltaModal.ts. El texto del ítem va pegado («…500 ml2 un.»): no usar \b antes de la cantidad.",
+    "2026-12-11: restock parcial (allocation 2, carro 5): el modal muestra «5 un.» y el carro queda en 5 → bugs B2C-1705/B2C-1706.",
+    "2026-12-11: el carro de vhchirinos+comprador y vhchirinos+restock quedaron con retiro en Unimarc Los Leones.",
+    "2026-12-11 (corrección): SKU_PESABLE 37972-KG se agrega por paquetes de 0,5 kg; la PDP no da el peso de forma fiable, pero el carro lo muestra en kg («2,0 kg.») y sus botones Sumar/Restar ajustan de a 0,5 kg. El modal «Están de vuelta» muestra «1,0 kg.»: D-003 Aprobado.",
+    "2026-12-13 (B2C-37 D-007/M-008): 675191-UN y 653082-UN figuran «Pronto disponible» en Unimarc Los Leones; {SKUS_CARRUSEL} pasó a 7407-UN, 662457-UN, 37972-KG, 638771-KG, 966671-KG, 615251-UN (todos con stock ahí).",
+    "2026-12-13: con 6 disponibles + 1 no disponible, «Mis productos» sigue cargando EXPANDIDA, sin carrusel ni «+N» (bug B2C-1697, abierto). D-007/M-008 Rechazado por eso.",
+    "2026-12-13: el OTP de un día nuevo llega en un hilo de Gmail nuevo (no en 1a26593d08d17608): buscar con search_threads 'to:<correo> after:YYYY/MM/DD'.",
+    "2026-12-13 (B2C-38): botones del ítem: «Sumar <nombre>», «Restar <nombre>», «Eliminar <nombre>» (×2: enlace de texto «Eliminar» y, con 1 un./0,5 kg, el tacho del «−» sin texto). El nombre del carro no siempre empieza con la marca (Quix → «Lavalozas ultra concentrado yellow Quix 500 ml»).",
+    "2026-12-13: al llegar al máximo el «+» se reemplaza por un TEXTO «Máx» (no <button>, sin rol) y el «Sumar» desaparece; toast «Alcanzaste el máximo de productos» con botón «Cerrar el aviso». Pesables: el stock se cuenta en unidades de 0,5 kg (38019-KG stock 4 = 2,0 kg).",
+    "2026-12-13: toasts de error CRT-021/022/023 con X; persisten hasta cerrarlos. Para provocarlos: bloquear escrituras a */baskets/*/items/* (CART_ITEM_API_ENDPOINT genérico). En WebKit hace falta serviceWorkers:'block' para que page.route intercepte.",
+    "2026-12-13: SWIPE TO DELETE (Mobile) existe y revela un botón rojo «Eliminar» con tacho (mismo aria-label «Eliminar <nombre>»; en no disponibles solo «Eliminar»), pero SOLO con toques reales: Chromium --mobile + CDP Input.dispatchTouchEvent. Mouse, Touch/TouchEvent sintéticos y WebKit en Windows no lo disparan.",
+    "2026-12-13: inventarios: Calle Uno 23 La Florida = smu-inv-uni-581 (638426003-UN stock 5, 38019-KG stock 4, QA-B2C35-01 stock 50); Los Leones = smu-inv-uni-333."
   ],
   "page_objects": {
     "exists": true,
-    "path": "tests/pages/CarroPage.ts",
-    "class": "CarroPage",
-    "note": "aún sin locators de no disponibles"
+    "path": "tests/pages/CarroSecciones.ts",
+    "class": "CarroSecciones"
   },
-  "history": []
+  "history": [
+    {
+      "date": "2026-12-10",
+      "change": "description/page_objects anteriores",
+      "previous": {
+        "description": "Carro (/cart) con ítems no disponibles: CTA Reemplazar (abre modal-ver-similares, B2C-40) y link Eliminar (B2C-39). Sin spec todavía: los 20 TC quedaron Bloqueado Data el 2026-10-12 y otra vez el 2026-10-14 (SKU con stock).",
+        "page_objects": {
+          "exists": true,
+          "path": "tests/pages/CarroPage.ts",
+          "class": "CarroPage",
+          "note": "aún sin locators de no disponibles"
+        }
+      }
+    }
+  ]
 }

@@ -5,6 +5,10 @@ import { test, expect, token } from './support/fixtures';
 import { DESKTOP, MOBILE } from './support/viewports';
 import { LoadedTestData } from './support/testData';
 import { esperarOtp, marcaOtp } from './support/otp';
+import { rutaEvidencia } from './support/rutasEvidencia';
+import { exigir, exigirVisible } from './support/precondicion';
+import { CarroSecciones } from './pages/CarroSecciones';
+import { ModalSimilares } from './pages/ModalSimilares';
 import { PaginaHabilitada } from './pages/PaginaHabilitada';
 import { LoginModal } from './pages/LoginModal';
 import { PDPPage } from './pages/PDPPage';
@@ -96,6 +100,87 @@ async function dejarCarro(page: Page, testData: LoadedTestData, items: [string, 
 async function nombreDe(page: Page, testData: LoadedTestData, sku: string): Promise<string> {
   const pdp = await new PDPPage(page).abrir(declarado(testData, sku));
   return (await pdp.nombreDelProducto.innerText()).trim();
+}
+
+/** Nombre de producto por token, una sola visita a la PDP por SKU y worker. */
+const nombresPorSku = new Map<string, string>();
+async function nombreCacheado(page: Page, testData: LoadedTestData, tk: string, sku = declarado(testData, tk)): Promise<string> {
+  if (!nombresPorSku.has(sku)) {
+    const pdp = await new PDPPage(page).abrir(sku);
+    nombresPorSku.set(sku, (await pdp.nombreDelProducto.innerText()).trim());
+  }
+  return nombresPorSku.get(sku)!;
+}
+
+/**
+ * Abre /cart y cierra el drawer «Están de vuelta», que el carro abre al cargar después de un cambio en el
+ * carro aunque el ítem siga sin stock (2026-12-10) y que, por ser modal, oculta el footer que `goto` espera.
+ */
+async function abrirCarroNoDisponible(page: Page, sec: CarroSecciones): Promise<CarroPage> {
+  const c = new CarroPage(page);
+  await c.goto().catch(async () => {
+    if (!(await sec.cerrarEstanDeVueltaSiEsta())) throw new Error('el carro no terminó de cargar');
+    await c.waitUntilReady();
+  });
+  if (await sec.cerrarEstanDeVueltaSiEsta()) test.info().annotations.push({ type: 'drawer «Están de vuelta»', description: 'apareció al cargar el carro y se cerró con «Entendido»' });
+  await new CarroOpciones(page).cerrarToastSiEsta();
+  await page.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {});
+  return c;
+}
+
+/**
+ * Carro de los casos de no disponibles: {SKU_NO_DISPONIBLE} en «Productos no disponibles» (preparado fuera
+ * del spec, ver el bloque de esos casos) y como disponibles exactamente los SKU de los tokens que declara la
+ * fila. Quita y agrega solo disponibles; el no disponible no se toca porque sin stock no se puede re-agregar.
+ */
+async function prepararNoDisponible(page: Page, testData: LoadedTestData, tokens: string[]): Promise<{ carro: CarroPage; sec: CarroSecciones; nombreND: string }> {
+  await iniciarSesion(page, testData);
+  const nombreND = await nombreCacheado(page, testData, 'SKU_NO_DISPONIBLE');
+  const skus = tokens.flatMap((tk) => declarado(testData, tk).split(',').map((s) => s.trim()).filter(Boolean));
+  const deseados: string[] = [];
+  for (const sku of skus) deseados.push(await nombreCacheado(page, testData, tokens[0], sku));
+  const sec = new CarroSecciones(page);
+  const abrir = () => abrirCarroNoDisponible(page, sec);
+  let carro = await abrir();
+  await exigirVisible(sec.eliminar(nombreND), `{SKU_NO_DISPONIBLE} («${nombreND}») no está en «Productos no disponibles»: dejarlo en el carro con stock en {TIENDA_SIN_STOCK} y bajar su stock a 0`, 30000);
+  const disp = sec.seccionDisponibles;
+  const enCarro = async () => {
+    const labels = await disp.getByRole('button', { name: /^eliminar .+/i }).evaluateAll((bs) => bs.map((b) => (b.getAttribute('aria-label') ?? '').replace(/^eliminar\s+/i, '').trim()));
+    return [...new Set(labels.filter(Boolean))];
+  };
+  // Colapsada, la sección solo trae miniaturas: se expande para leer y quitar ítems, y al final se recarga
+  // para que el caso parta del estado inicial de los acordeones.
+  // Sin disponibles el carro no muestra «Mis productos» (2026-12-10, tras una corrida interrumpida).
+  const hayDisponibles = await sec.encabezadoDisponibles.waitFor({ state: 'visible', timeout: 5000 }).then(() => true, () => false);
+  if (hayDisponibles && (await sec.encabezadoDisponibles.getAttribute('aria-expanded', { timeout: 5000 })) !== 'true') {
+    const toggle = sec.mostrar(disp);
+    if (await toggle.isVisible().catch(() => false)) await toggle.click(); else await sec.encabezadoDisponibles.click();
+    await expect(sec.encabezadoDisponibles).toHaveAttribute('aria-expanded', 'true', { timeout: 10000 });
+  }
+  const actuales = hayDisponibles ? await enCarro() : [];
+  const igual = actuales.length === deseados.length && deseados.every((n) => actuales.includes(n));
+  if (igual) carro = await abrir();
+  else {
+    for (const nombre of actuales.filter((n) => !deseados.includes(n))) {
+      const b = disp.getByRole('button', { name: `Eliminar ${nombre}`, exact: true }).first();
+      await b.dispatchEvent('click');
+      const confirmar = page.getByRole('alertdialog').getByRole('button', { name: /^s[íi], eliminar$/i });
+      if (await confirmar.waitFor({ state: 'visible', timeout: 2000 }).then(() => true, () => false)) await confirmar.click();
+      await expect(disp.getByRole('button', { name: `Eliminar ${nombre}`, exact: true })).toHaveCount(0, { timeout: 20000 });
+    }
+    for (const [i, sku] of skus.entries()) {
+      if (actuales.includes(deseados[i])) continue;
+      const pdp = await new PDPPage(page).abrir(sku);
+      const agotado = await page.locator('[data-testid="unimarc-product-core"]').getByText(/^pronto disponible$/i).locator('visible=true').first().waitFor({ state: 'visible', timeout: 4000 }).then(() => true, () => false);
+      exigir(!agotado, `${sku} («${deseados[i]}», de ${tokens.join('/')}) figura «Pronto disponible» en {TIENDA_SIN_STOCK}: no se puede dejar como disponible en el carro`);
+      await pdp.fijarCantidad(1);
+    }
+    carro = await abrir();
+  }
+  await sec.encabezadoNoDisponibles.waitFor({ state: 'visible', timeout: 30000 });
+  await page.waitForTimeout(1500);
+  test.info().annotations.push({ type: 'carro preparado', description: `disponibles: ${deseados.join(' · ')} | no disponible: ${nombreND}` });
+  return { carro, sec, nombreND };
 }
 
 function pesos(texto: string): number {
@@ -305,23 +390,50 @@ test.describe('B2C-37 — Página del carro', () => {
         const carro = await dejarCarro(page, testData, [['SKU_VALID_001', 1], ['SKU_UNITARIO', 1]]);
         const op = new CarroOpciones(page);
         await op.abrirVaciar(movil);
-        // Solo latencia (sin limitar el ancho de banda): alarga la respuesta del vaciado sin que la
-        // página entera se vuelva inmanejable, que es lo que pasaba con el perfil Slow 3G completo.
-        const cdp = await page.context().newCDPSession(page);
-        await cdp.send('Network.enable');
-        await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 3000, downloadThroughput: -1, uploadThroughput: -1 });
+        // Red lenta solo para el vaciado: cada DELETE de ítem del basket se demora 4 s. Reemplaza el
+        // throttling por CDP, que solo existe en Chromium (Mobile corre en WebKit) y que además colgaba
+        // las capturas de la página entera.
+        // Cualquier escritura (no GET) contra el proxy de la API: el vaciado ya no va solo por DELETE de
+        // ítems (2026-12-10 el carro se vació sin pasar por esa ruta).
+        const escrituras: string[] = [];
+        await page.route((u) => u.pathname.includes('/mobify/proxy/api/'), async (r) => {
+          if (r.request().method() !== 'GET') {
+            escrituras.push(`${r.request().method()} ${new URL(r.request().url()).pathname}`);
+            await new Promise((res) => setTimeout(res, 4000));
+          }
+          await r.continue().catch(() => {});
+        });
         await op.botonSiEliminar.click();
-        await page.waitForTimeout(300);
-        const enCarga = await op.botonSiEliminar.evaluate((b) => ({
-          busy: b.getAttribute('aria-busy') === 'true' || b.hasAttribute('data-loading') || !!b.querySelector('.chakra-spinner, [class*="spinner" i]'),
-          texto: (b.textContent ?? '').trim(),
-        })).catch(() => ({ busy: false, texto: '(sin botón)' }));
-        const noDeshabilitado = await op.botonNoGracias.isDisabled().catch(() => false);
-        await carro.capturarEvidencia(cp, 6, 'modal procesando el vaciado', { elemento: op.modalVaciar });
-        await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-        test.info().annotations.push({ type: 'estado de carga', description: JSON.stringify({ ...enCarga, noDeshabilitado }) });
-        expect.soft(enCarga.busy, '«Sí, eliminar» se muestra como indicador de carga').toBe(true);
-        expect.soft(noDeshabilitado, '«No, gracias» queda deshabilitado').toBe(true);
+        // Se muestrea el modal cada 100 ms durante 4 s: una sola lectura a los 300 ms no distingue «el botón se
+        // reemplazó por el indicador» de «el modal ya se cerró». En WebKit el vaciado no pasa por page.route
+        // (service worker), así que ahí se observa con la latencia real del ambiente.
+        const muestras = await page.evaluate(async () => {
+          const out: { t: number; modal: boolean; carga: boolean; si: boolean; noDeshab: boolean | null }[] = [];
+          const t0 = performance.now();
+          while (performance.now() - t0 < 4000) {
+            const d = [...document.querySelectorAll('[role="alertdialog"]')].find((e) => /vaciar el carro/i.test(e.textContent ?? '')) as HTMLElement | undefined;
+            const vis = !!d && d.getClientRects().length > 0;
+            const botones = d ? [...d.querySelectorAll('button')] : [];
+            const no = botones.find((b) => /^no, gracias$/i.test((b.textContent ?? '').trim()));
+            out.push({
+              t: Math.round(performance.now() - t0),
+              modal: vis,
+              carga: !!d && (!!d.querySelector('.chakra-spinner, [class*="spinner" i], [role="progressbar"], [aria-busy="true"], [data-loading]')),
+              si: botones.some((b) => /^s[íi], eliminar$/i.test((b.textContent ?? '').trim())),
+              noDeshab: no ? (no as HTMLButtonElement).disabled || no.getAttribute('aria-disabled') === 'true' : null,
+            });
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          return out;
+        });
+        await page.unrouteAll({ behavior: 'ignoreErrors' });
+        const conModal = muestras.filter((m) => m.modal);
+        const enCarga = conModal.some((m) => m.carga || !m.si);
+        const noDeshabilitado = conModal.some((m) => m.noDeshab === true);
+        test.info().annotations.push({ type: 'estado de carga', description: JSON.stringify({ escrituras, enCarga, noDeshabilitado, modalVisibleMs: conModal.at(-1)?.t ?? 0, muestras: muestras.filter((_, i) => i % 3 === 0) }) });
+        await page.screenshot({ path: rutaEvidencia(cp, 6, 'tras confirmar el vaciado'), timeout: 15000 }).catch(() => {});
+        expect.soft(enCarga, '«Sí, eliminar» se muestra como indicador de carga mientras el modal sigue abierto').toBe(true);
+        expect.soft(noDeshabilitado, '«No, gracias» queda deshabilitado mientras procesa').toBe(true);
         await op.tituloVacio.waitFor({ state: 'visible', timeout: 60000 }).catch(() => {});
       });
 
@@ -731,22 +843,234 @@ test.describe('B2C-37 — Página del carro', () => {
         });
       }
 
-      // Ítems no disponibles: hoy se re-verifica en vivo si {SKU_NO_DISPONIBLE} se puede dejar en el carro.
-      for (const cpNd of movil
-        ? ['007', '008', '010', '011', '012', '013', '016', '017', '018']
-        : ['006', '007', '009', '010', '011', '012', '015', '016', '017', '018']) {
-        test(`TC-B2C37-${L}-${cpNd} · Precondición: {SKU_NO_DISPONIBLE} en el carro [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
-          const cp = `TC-B2C37-${L}-${cpNd}`;
-          await iniciarSesion(page, testData);
-          const pdp = await new PDPPage(page).abrir(declarado(testData, 'SKU_NO_DISPONIBLE'));
-          await page.waitForTimeout(3000);
-          const pronto = await page.getByText(/^pronto disponible$/i).locator('visible=true').first().isVisible().catch(() => false);
-          const agregable = await pdp.agregarVisible.isVisible().catch(() => false);
-          await pdp.capturarEvidencia(cp);
-          if (pronto || !agregable) {
-            throw new Error('PRECONDICION_NO_DISPONIBLE: {SKU_NO_DISPONIBLE} figura «Pronto disponible» sin «Agregar» con el despacho activo; no se puede dejar en el carro antes de pasar a {TIENDA_SIN_STOCK}');
-          }
-          throw new Error('{SKU_NO_DISPONIBLE} ya se puede agregar: falta automatizar el resto del caso');
+      // ---------------------------------------------------------------- Ítems no disponibles (CA3–CA6)
+      // Precondición compartida, preparada fuera del spec: la cuenta en retiro {TIENDA_SIN_STOCK} y
+      // {SKU_NO_DISPONIBLE} agregado al carro con stock en esa tienda y llevado después a 0 en su lista de
+      // inventario. Cambiar de tienda con el ítem en el carro no sirve: el sitio lo quita del carro en vez de
+      // dejarlo como no disponible (2026-12-10). Cada caso arma solo los disponibles de su fila y nunca toca
+      // el no disponible, salvo D-018 (que lo elimina y por eso se corre al final y aparte).
+
+      test(`${id('006', '007')} · El carrito muestra disponibles colapsados y no disponibles expandidos [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+        const cp = id('006', '007');
+        const { carro, sec, nombreND } = await prepararNoDisponible(page, testData, ['SKU_VALID_001']);
+        const op = new CarroOpciones(page);
+        await carro.capturarEvidencia(cp, 2, 'carrito con disponibles y no disponibles', { fullPage: true });
+        await expect.soft(sec.encabezadoDisponibles, 'acordeón de disponibles colapsado').toHaveAttribute('aria-expanded', 'false');
+        expect.soft(await sec.carruselVisible(sec.seccionDisponibles), 'carrusel de miniaturas de disponibles').toBe(true);
+        expect.soft(await sec.expandida(sec.encabezadoNoDisponibles, sec.seccionNoDisponibles), 'acordeón de no disponibles expandido').toBe(true);
+        await expect.soft(sec.itemNoDisponible(nombreND), 'lista de ítems no disponibles').toBeVisible();
+        await expect.soft(sec.encabezadoNoDisponibles, '«Productos no disponibles» + «N producto(s)»').toContainText(/Productos no disponibles\s*\d+ productos?/);
+        await expect.soft(op.lineaSubtotal, 'tarjeta de totales').toBeVisible();
+        if (movil) {
+          await expect.soft(op.masOpciones, 'ícono de menú ⋯').toBeVisible();
+          await expect.soft(sec.mostrar(sec.seccionDisponibles), 'botón «Mostrar más» de disponibles').toHaveText(/Mostrar más/);
+        } else {
+          await expect.soft(page.getByRole('button', { name: /^guardar como lista$/i }), '«Guardar como lista»').toBeVisible();
+          await expect.soft(page.getByRole('button', { name: /^vaciar carro$/i }), '«Vaciar carro»').toBeVisible();
+        }
+        await carro.capturarEvidencia(cp);
+      });
+
+      test(`${id('007', '008')} · El carrusel de disponibles muestra el tile «+N» con los ítems restantes [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+        const cp = id('007', '008');
+        const { carro, sec } = await prepararNoDisponible(page, testData, ['SKUS_CARRUSEL']);
+        const disp = sec.seccionDisponibles;
+        await carro.capturarEvidencia(cp, 2, 'carrito con el carrusel de disponibles', { fullPage: true });
+        await expect.soft(sec.encabezadoDisponibles, 'acordeón de disponibles colapsado').toHaveAttribute('aria-expanded', 'false');
+        const total = declarado(testData, 'SKUS_CARRUSEL').split(',').filter((s) => s.trim()).length;
+        const tile = sec.tileMas(disp);
+        await expect(tile, 'tile «+N» en el carrusel').toBeVisible({ timeout: 10000 });
+        const visibles = await sec.miniaturas(disp).locator('visible=true').count();
+        await expect(tile, `«+N» = ${total} disponibles − ${visibles} miniaturas`).toHaveText(`+${total - visibles}`);
+        await carro.capturarEvidencia(cp, 2, 'tile +N', { elemento: disp });
+        await carro.capturarEvidencia(cp);
+      });
+
+      test(`${id('009', '010')} · Una sección colapsada se expande ${movil ? 'al tocar «Mostrar más»' : 'al hacer clic en su encabezado'} [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+        const cp = id('009', '010');
+        const { carro, sec } = await prepararNoDisponible(page, testData, ['SKU_VALID_001']);
+        const disp = sec.seccionDisponibles;
+        await carro.capturarEvidencia(cp, 2, 'estado inicial de los acordeones', { fullPage: true });
+        await expect.soft(sec.encabezadoDisponibles, 'disponibles colapsado al cargar').toHaveAttribute('aria-expanded', 'false');
+        expect.soft(await sec.expandida(sec.encabezadoNoDisponibles, sec.seccionNoDisponibles), 'no disponibles expandido al cargar').toBe(true);
+        if (movil) {
+          await expect.soft(sec.mostrar(disp), 'disponibles ofrece «Mostrar más»').toHaveText(/Mostrar más/);
+          await sec.mostrar(disp).click();
+        } else {
+          await sec.encabezadoDisponibles.click();
+        }
+        await page.waitForTimeout(1200);
+        await carro.capturarEvidencia(cp, 4, 'disponibles tras expandir', { fullPage: true });
+        await expect.soft(sec.encabezadoDisponibles, 'disponibles expandido (chevron ↑)').toHaveAttribute('aria-expanded', 'true');
+        if (movil) await expect.soft(sec.mostrar(disp), 'el botón pasa a «Mostrar menos»').toHaveText(/Mostrar menos/);
+        await expect.soft(sec.tileMas(disp), 'carrusel oculto').toHaveCount(0);
+        await expect(sec.itemsDeLista(disp).first(), 'lista completa de ítems visible').toBeVisible();
+        await carro.capturarEvidencia(cp);
+      });
+
+      test(`${id('010', '011')} · Una sección expandida se colapsa ${movil ? 'al tocar «Mostrar menos»' : 'al hacer clic en su encabezado'} [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+        const cp = id('010', '011');
+        const { carro, sec, nombreND } = await prepararNoDisponible(page, testData, ['SKU_VALID_001']);
+        await carro.capturarEvidencia(cp, 2, 'estado inicial de los acordeones', { fullPage: true });
+        await expect.soft(sec.encabezadoDisponibles, 'disponibles colapsado al cargar').toHaveAttribute('aria-expanded', 'false');
+        expect.soft(await sec.expandida(sec.encabezadoNoDisponibles, sec.seccionNoDisponibles), 'no disponibles expandido al cargar').toBe(true);
+        if (movil) {
+          // M-011: «Mostrar más» y después «Mostrar menos» del acordeón de disponibles.
+          const disp = sec.seccionDisponibles;
+          await expect.soft(sec.mostrar(disp), 'disponibles ofrece «Mostrar más»').toHaveText(/Mostrar más/);
+          await sec.mostrar(disp).click();
+          await page.waitForTimeout(1200);
+          await expect.soft(sec.mostrar(disp), 'tras expandir: «Mostrar menos»').toHaveText(/Mostrar menos/);
+          await carro.capturarEvidencia(cp, 4, 'disponibles expandido', { fullPage: true });
+          await sec.mostrar(disp).click();
+          await page.waitForTimeout(1200);
+          await carro.capturarEvidencia(cp, 6, 'disponibles colapsado', { fullPage: true });
+          await expect.soft(sec.mostrar(disp), 'el botón vuelve a «Mostrar más»').toHaveText(/Mostrar más/);
+          await expect.soft(sec.itemsDeLista(disp), 'lista de ítems oculta').toHaveCount(0);
+          expect(await sec.carruselVisible(disp), 'carrusel de miniaturas visible').toBe(true);
+        } else {
+          // D-010: clic en el encabezado de «Productos no disponibles».
+          const nd = sec.seccionNoDisponibles;
+          await sec.encabezadoNoDisponibles.click();
+          await page.waitForTimeout(1200);
+          await carro.capturarEvidencia(cp, 4, 'no disponibles tras colapsar', { fullPage: true });
+          expect.soft(await sec.expandida(sec.encabezadoNoDisponibles, sec.seccionNoDisponibles), 'no disponibles colapsado (chevron ↓)').toBe(false);
+          await expect(sec.itemNoDisponible(nombreND), 'lista de no disponibles oculta').toBeHidden();
+          await expect.soft(sec.miniaturas(nd).or(nd.getByLabel(/^y \d+ productos? más$/)).or(nd.getByText(/imagen no disponible/i)).first(), 'carrusel de miniaturas de no disponibles').toBeVisible();
+        }
+        await carro.capturarEvidencia(cp);
+      });
+
+      test(`${id('011', '012')} · Las secciones disponibles y no disponibles cambian de estado de forma independiente [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+        const cp = id('011', '012');
+        const { carro, sec } = await prepararNoDisponible(page, testData, ['SKU_VALID_001']);
+        await carro.capturarEvidencia(cp, 2, 'estado inicial de los acordeones', { fullPage: true });
+        await expect.soft(sec.encabezadoDisponibles, 'disponibles colapsado al cargar').toHaveAttribute('aria-expanded', 'false');
+        expect.soft(await sec.expandida(sec.encabezadoNoDisponibles, sec.seccionNoDisponibles), 'no disponibles expandido al cargar').toBe(true);
+        if (movil) await sec.mostrar(sec.seccionDisponibles).click();
+        else await sec.encabezadoDisponibles.click();
+        await page.waitForTimeout(1200);
+        await carro.capturarEvidencia(cp, 4, 'disponibles expandido, no disponibles sin cambios', { fullPage: true });
+        await expect.soft(sec.encabezadoDisponibles, 'paso 4: disponibles expandido').toHaveAttribute('aria-expanded', 'true');
+        expect.soft(await sec.expandida(sec.encabezadoNoDisponibles, sec.seccionNoDisponibles), 'paso 4: no disponibles sigue expandido').toBe(true);
+        if (movil) await sec.mostrar(sec.seccionNoDisponibles).click();
+        else await sec.encabezadoNoDisponibles.click();
+        await page.waitForTimeout(1200);
+        await carro.capturarEvidencia(cp, 6, 'no disponibles colapsado, disponibles sin cambios', { fullPage: true });
+        expect.soft(await sec.expandida(sec.encabezadoNoDisponibles, sec.seccionNoDisponibles), 'paso 6: no disponibles colapsado').toBe(false);
+        await expect(sec.encabezadoDisponibles, 'paso 6: disponibles sigue expandido').toHaveAttribute('aria-expanded', 'true');
+        await carro.capturarEvidencia(cp);
+      });
+
+      test(`${id('012', '013')} · El estado de los acordeones vuelve al inicial al recargar el carrito [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+        const cp = id('012', '013');
+        const { carro, sec } = await prepararNoDisponible(page, testData, ['SKU_VALID_001']);
+        await carro.capturarEvidencia(cp, 2, 'estado inicial de los acordeones', { fullPage: true });
+        await expect.soft(sec.encabezadoDisponibles, 'disponibles colapsado al cargar').toHaveAttribute('aria-expanded', 'false');
+        expect.soft(await sec.expandida(sec.encabezadoNoDisponibles, sec.seccionNoDisponibles), 'no disponibles expandido al cargar').toBe(true);
+        const inicial = await sec.encabezadoDisponibles.getAttribute('aria-expanded');
+        if (movil) await sec.mostrar(sec.seccionDisponibles).click();
+        else await sec.encabezadoDisponibles.click();
+        await page.waitForTimeout(1200);
+        await carro.capturarEvidencia(cp, 4, 'disponibles tras el clic', { fullPage: true });
+        test.info().annotations.push({ type: 'acordeón de disponibles', description: `al cargar: aria-expanded=${inicial}; tras el clic: ${await sec.encabezadoDisponibles.getAttribute('aria-expanded')}` });
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await sec.cerrarEstanDeVueltaSiEsta();
+        await sec.encabezadoNoDisponibles.waitFor({ state: 'visible', timeout: 30000 });
+        await page.waitForTimeout(1500);
+        await carro.capturarEvidencia(cp, 6, 'tras recargar', { fullPage: true });
+        await expect.soft(sec.encabezadoDisponibles, 'tras recargar: disponibles colapsado').toHaveAttribute('aria-expanded', 'false');
+        expect(await sec.expandida(sec.encabezadoNoDisponibles, sec.seccionNoDisponibles), 'tras recargar: no disponibles expandido').toBe(true);
+        await carro.capturarEvidencia(cp);
+      });
+
+      test(`${id('015', '016')} · Cada ítem no disponible muestra overlay, badge, faltantes y «Reemplazar» [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+        const cp = id('015', '016');
+        const { carro, sec, nombreND } = await prepararNoDisponible(page, testData, ['SKU_VALID_001']);
+        const item = sec.itemNoDisponible(nombreND);
+        await item.scrollIntoViewIfNeeded();
+        await carro.capturarEvidencia(cp, 2, 'ítem no disponible', { elemento: sec.seccionNoDisponibles });
+        const overlay = await sec.overlayImagen(item);
+        test.info().annotations.push({ type: 'overlay de la imagen', description: String(overlay) });
+        expect.soft(overlay, 'imagen con overlay blanco semitransparente').not.toBeNull();
+        await expect.soft(sec.badge(item), 'badge «Pronto disponible»').toBeVisible();
+        const fondo = await sec.badge(item).evaluate((b) => getComputedStyle(b).backgroundColor).catch(() => '');
+        expect.soft(fondo, 'badge con fondo gris').toMatch(/rgb\((2[0-4]\d|23\d), \1, \1\)|rgb\(2\d\d, 2\d\d, 2\d\d\)/);
+        await expect.soft(item.getByText(nombreND, { exact: true }), 'nombre del producto').toBeVisible();
+        await expect.soft(sec.faltantes(item), '«Faltantes: N un»').toBeVisible();
+        await expect.soft(sec.reemplazar(item), 'CTA «Reemplazar»').toBeVisible();
+        if (!movil) await expect.soft(sec.eliminar(nombreND), 'link «Eliminar»').toBeVisible();
+        await carro.capturarEvidencia(cp);
+      });
+
+      test(`${id('016', '017')} · Los ítems no disponibles no permiten cambiar cantidad ni suman al subtotal [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+        const cp = id('016', '017');
+        test.setTimeout(600000);
+        const { carro, sec, nombreND } = await prepararNoDisponible(page, testData, ['SKU_VALID_001']);
+        const op = new CarroOpciones(page);
+        const item = sec.itemNoDisponible(nombreND);
+        await item.scrollIntoViewIfNeeded();
+        await carro.capturarEvidencia(cp, 4, 'ítem no disponible y tarjeta de totales', { fullPage: true });
+        await expect.soft(sec.controlesCantidad(item), 'sin controles +/− en el ítem no disponible').toHaveCount(0);
+        // Precio de {SKU_VALID_001} tal como lo muestra el carro (único disponible de la fila), leído en la
+        // misma página: reabrir el carro y el locator de CarroOpciones.main agotaban el caso (2026-12-10).
+        const nombreValido = await nombreCacheado(page, testData, 'SKU_VALID_001');
+        if ((await sec.encabezadoDisponibles.getAttribute('aria-expanded')) !== 'true') {
+          if (movil) await sec.mostrar(sec.seccionDisponibles).click(); else await sec.encabezadoDisponibles.click();
+          await page.waitForTimeout(1200);
+        }
+        const leido = await page.evaluate((nombre) => {
+          const hojas = Array.from(document.querySelectorAll('main *')).filter((e) => e.children.length === 0 && e.getClientRects().length > 0);
+          const etiqueta = hojas.find((e) => e.textContent?.trim() === 'Subtotal');
+          const sub = ((etiqueta?.parentElement as HTMLElement | null)?.innerText ?? '').match(/\$\s?([\d.]+)/);
+          // El nombre viene partido («Colun |» en un span aparte): se toma el elemento más chico que tenga el
+          // nombre, el precio c/u y las unidades.
+          const filas = Array.from(document.querySelectorAll('main div')).filter((e) => {
+            const t = (e as HTMLElement).innerText ?? '';
+            return t.includes(nombre) && /\$[\d.]+ c\/u/.test(t) && /\d+ un\./.test(t) && !/Productos no disponibles/.test(t);
+          }) as HTMLElement[];
+          const txt = filas.sort((x, y) => x.innerText.length - y.innerText.length)[0]?.innerText ?? '';
+          const n = (s: string | undefined) => (s ? Number(s.replace(/\./g, '')) : NaN);
+          return { subtotal: n(sub?.[1]), unitario: n(txt.match(/\$([\d.]+) c\/u/)?.[1]), unidades: Number(txt.match(/(\d+) un\./)?.[1] ?? NaN) };
+        }, nombreValido);
+        const { subtotal, unitario, unidades } = leido;
+        exigir(!Number.isNaN(subtotal) && !Number.isNaN(unitario), `no se pudo leer el Subtotal o el precio de {SKU_VALID_001} (${JSON.stringify(leido)})`);
+        test.info().annotations.push({ type: 'subtotal', description: `subtotal ${subtotal}; {SKU_VALID_001} ${unidades} × ${unitario}` });
+        expect(subtotal, 'el Subtotal corresponde solo a {SKU_VALID_001}').toBe(unitario * unidades);
+        await carro.capturarEvidencia(cp);
+      });
+
+      test(`${id('017', '018')} · «Reemplazar» inicia el flujo de productos similares [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+        const cp = id('017', '018');
+        const { carro, sec, nombreND } = await prepararNoDisponible(page, testData, ['SKU_VALID_001']);
+        const item = sec.itemNoDisponible(nombreND);
+        await item.scrollIntoViewIfNeeded();
+        await carro.capturarEvidencia(cp, 2, 'ítem no disponible con «Reemplazar»', { elemento: sec.seccionNoDisponibles });
+        await sec.reemplazar(item).click();
+        const modal = new ModalSimilares(page);
+        await expect(modal.root, 'se abre el flujo de productos similares (B2C-40)').toBeVisible({ timeout: 20000 });
+        await expect.soft(modal.root, 'el flujo es para {SKU_NO_DISPONIBLE}').toContainText(nombreND);
+        await modal.capturar(cp, 4, 'flujo de productos similares', page);
+        await modal.botonCerrar.click().catch(() => {});
+        await carro.capturarEvidencia(cp);
+      });
+
+      if (!movil) {
+        // Elimina {SKU_NO_DISPONIBLE}: se corre al final, aparte (-g TC-B2C37-D-018), y deja la precondición
+        // de los demás casos sin cumplir hasta volver a prepararla.
+        test(`TC-B2C37-D-018 · El link «Eliminar» quita el ítem no disponible del carrito [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+          const cp = 'TC-B2C37-D-018';
+          const { carro, sec, nombreND } = await prepararNoDisponible(page, testData, ['SKU_VALID_001']);
+          const nombreValido = await nombreCacheado(page, testData, 'SKU_VALID_001');
+          await sec.itemNoDisponible(nombreND).scrollIntoViewIfNeeded();
+          await carro.capturarEvidencia(cp, 2, 'carrito con el ítem no disponible', { fullPage: true });
+          await sec.eliminar(nombreND).click();
+          const confirmar = page.getByRole('alertdialog').getByRole('button', { name: /^s[íi], eliminar$/i });
+          if (await confirmar.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false)) await confirmar.click();
+          await expect(page.getByRole('button', { name: `Eliminar ${nombreND}`, exact: true }), '{SKU_NO_DISPONIBLE} ya no aparece').toHaveCount(0, { timeout: 20000 });
+          await carro.capturarEvidencia(cp, 4, 'carrito tras eliminar', { fullPage: true });
+          await expect(page.getByRole('button', { name: `Eliminar ${nombreValido}`, exact: true }).first(), '{SKU_VALID_001} se mantiene').toBeAttached();
+          await carro.capturarEvidencia(cp);
         });
       }
 

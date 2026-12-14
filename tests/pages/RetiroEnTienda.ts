@@ -65,7 +65,10 @@ export class RetiroEnTienda {
   }
 
   tarjetaDe(nombre: string): Locator {
-    return this.tarjetas.filter({ has: this.page.getByText(nombre, { exact: true }) }).first();
+    // La lista muestra el nombre con o sin «Unimarc» y la data puede traer otra capitalización
+    // («Unimarc Los leones» vs «Los Leones», 2026-12-11).
+    const sinMarca = nombre.replace(/^unimarc\s+/i, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return this.tarjetas.filter({ has: this.page.getByText(new RegExp(`^\\s*(unimarc\\s+)?${sinMarca}\\s*$`, 'i')) }).first();
   }
 
   get botonConfirmarTienda(): Locator {

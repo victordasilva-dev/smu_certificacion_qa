@@ -841,6 +841,27 @@ export class PDPPage extends BasePage {
     throw new Error(`No se pudo dejar ${n} unidades en el carro (quedaron ${await enCarro()})`);
   }
 
+  /**
+   * Pesable: sube el stepper de la ficha hasta que «En carro» muestre el peso pedido (p. ej. /^1\s*kg/).
+   * `fijarCantidad` lee solo dígitos y en un pesable confunde «500 g» con 500 unidades.
+   */
+  async fijarPeso(objetivo: RegExp): Promise<string> {
+    await this.core.getByRole('button', { name: /^(agregar|aumentar cantidad)$/i }).locator('visible=true').first().waitFor({ state: 'visible', timeout: 20000 });
+    const ficha = (await this.ficha.count()) > 0 ? this.ficha : this.fichaSinMarca;
+    const cantidad = this.cantidadEn(ficha);
+    if (!(await cantidad.isVisible().catch(() => false))) {
+      await ficha.getByRole('button', { name: 'Agregar', exact: true }).locator('visible=true').first().click({ timeout: 20000 });
+      await cantidad.waitFor({ state: 'visible', timeout: 15000 });
+    }
+    for (let i = 0; i < 10; i++) {
+      const texto = (await cantidad.innerText()).trim();
+      if (objetivo.test(texto)) return texto;
+      await ficha.getByRole('button', { name: /^aumentar cantidad$/i }).locator('visible=true').first().click({ timeout: 20000 });
+      await this.page.waitForTimeout(2000);
+    }
+    throw new Error(`No se llegó a ${objetivo} en el carro (quedó «${(await cantidad.innerText()).trim()}»)`);
+  }
+
   // ---------------------------------------------------------------- pills de Información y cucarda (B2C-31 M-022/032/033/034/040)
 
   /** Cucardas de la ficha: texto corto con posición absoluta sobre la imagen (fuera de tabs y carruseles). */

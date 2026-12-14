@@ -106,4 +106,44 @@ export class RecibeAlguienMasModal {
     await this.titulo.click();
     await this.page.waitForTimeout(500);
   }
+
+  // ---------------------------------------------------------------- resumen del tercero en Mis Envíos (2026-12-11)
+
+  /** Tarjeta «Recibirá mi compra: <Nombre Apellido> / +569 <teléfono>» con «Editar». */
+  get resumen(): Locator {
+    return this.page.locator('main div').filter({ hasText: /^\s*recibir[áa] mi compra:/i }).filter({ has: this.page.getByText(/^Editar$/) }).last();
+  }
+
+  get editar(): Locator {
+    return this.page.getByText(/^Editar$/).locator('visible=true').first();
+  }
+
+  async abrirEdicion(): Promise<this> {
+    await this.editar.click();
+    await this.root.waitFor({ state: 'visible', timeout: 20000 });
+    return this;
+  }
+
+  /** Toasts/avisos del sitio (Chakra: role=status o alert). */
+  get avisos(): Locator {
+    return this.page.locator('[role="status"], [role="alert"], .chakra-toast, .chakra-alert').locator('visible=true');
+  }
+
+  aviso(texto: RegExp): Locator {
+    return this.page.getByText(texto).locator('visible=true').first();
+  }
+
+  /** Lee los textos de toast que aparezcan durante `ms` (los toasts duran ~4 s). */
+  async textosDeAvisos(ms = 7000): Promise<string[]> {
+    const vistos: string[] = [];
+    const fin = Date.now() + ms;
+    while (Date.now() < fin) {
+      for (const t of await this.avisos.allInnerTexts().catch(() => [] as string[])) {
+        const x = t.replace(/\s+/g, ' ').trim();
+        if (x && !vistos.includes(x)) vistos.push(x);
+      }
+      await this.page.waitForTimeout(250);
+    }
+    return vistos;
+  }
 }

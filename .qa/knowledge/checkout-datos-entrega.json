@@ -95,8 +95,12 @@
     "B2C-147: el selector de días puede llegar a 8 días; el viernes se rotula 'Vier' (4 letras) y el resto con 3 ('Sab', 'Dom', 'Lun', 'Mar', 'Mie', 'Jue').",
     "B2C-147: con Calle Uno 23, La Florida no hay Envío Express (solo ventanas de 3 h a $2.990). {SKU_UNIPAY_001}=661945 no tiene precio Unipay ('Subtotal con Unipay' = 'Subtotal').",
     "B2C-147: sin cobertura en DEV (Store Locator 'Aún no llegamos a esta dirección'): Pasaje Diez 359, Peñaflor y la tienda de retiro 'Unimarc Los Lagos II'. 'Metropolitana, Las Condes, Las Condes' no tiene sugerencia de Google.",
-    "Invitado con dirección y carro sobre el mínimo: 'Continuar con la entrega' (carro) e 'Ir a pagar' (minicarro, dialog 'Mini carro') abren '¡Hola, ingresa aquí!' sin navegar a /checkout/entrega."
+    "Invitado con dirección y carro sobre el mínimo: 'Continuar con la entrega' (carro) e 'Ir a pagar' (minicarro, dialog 'Mini carro') abren '¡Hola, ingresa aquí!' sin navegar a /checkout/entrega.",
+    "2026-12-11 (B2C-190 WEB): tercero — alta: CTA «Guardar datos de tercero» → POST smu-otp/v1/.../request {purpose:'recipient', identifier:<correo comprador>} → «Autenticación requerida» (6 dígitos, se envía solo al completar, sin «Continuar») → POST smu-otp/v1/.../recipient. Edición y «Lo recibiré yo»: PATCH shopper-baskets/v2/.../baskets/<id>/shipments/me (c_recipient*), sin OTP. {TERCERO_API_ENDPOINT} guarda ambos separados por « ; ».",
+    "2026-12-11: resumen del tercero en Mis Envíos: «Recibirá mi compra: <Nombre Apellido> / +569 <tel>» + «Editar». Toasts: «Los datos de quien recibirá tu compra se guardaron correctamente.» / «Los datos fueron eliminados correctamente». Errores: «…Error: ME-038» (alta) y «No pudimos actualizar los datos de quién recibirá tu compra…» (ME-039/040).",
+    "2026-12-11: en WebKit (Mobile) page.route NO intercepta las requests del tercero (las hace el service worker de PWA Kit): usar test.use({ serviceWorkers: 'block' }) para simular errores.",
+    "2026-12-11: {SKU_VALID_001} Colun 1 L cuesta $1.350 → {UNIDADES_SOBRE_MINIMO} pasó a 15 para superar $20.000. Cuenta OneClick (vhchirinos+oneclick, «Tony»): tarjetas …6623 (Visa Banco de Chile, = {TARJETA_ONECLICK_001}) y …1122; dirección guardada «Mi Casa — Calle Uno 23». Pago OK → /checkout/confirmation/UN-000006xx («¡Gracias Tony!»)."
   ],
   "history": [],
-  "last_updated": "2026-10-16T15:40:00Z"
+  "last_updated": "2026-12-11T21:00:00Z"
 }
