@@ -818,7 +818,10 @@ test.describe('B2C-36 — Product List Page (PLP) N1', () => {
       });
       expect(Object.keys(enDespacho).filter((s) => enDespacho[s] !== stockDespacho[s]), 'con despacho la PLP refleja el stock de su tienda').toEqual([]);
       expect(Object.keys(enRetiro).filter((s) => enRetiro[s] !== stockRetiro[s]), `con retiro la PLP refleja el stock de ${tienda}`).toEqual([]);
-      expect(textoTarjeta, 'el producto sin stock se muestra como "No disponible"').toMatch(/no disponible/i);
+      // La etiqueta vigente de un producto sin stock es "Pronto disponible" + "Ver similares" (B2C-35
+      // CA10a, confirmado por QA el 2026-12-14); el CA13 de B2C-36 y el TC todavía dicen "No disponible".
+      expect(textoTarjeta, 'el producto sin stock se muestra como "Pronto disponible"').toMatch(/pronto disponible/i);
+      expect(textoTarjeta, 'y ofrece "Ver similares"').toMatch(/ver similares/i);
       await plp.capturarEvidencia(cp);
     });
 

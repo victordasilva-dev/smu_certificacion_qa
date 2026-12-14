@@ -76,9 +76,12 @@ export class ShelfSimplificadaItem {
     return this.root.locator('button[aria-label="Guardar en favoritos"], button[aria-label="Quitar de favoritos"]');
   }
 
-  /** El botón que lleva el nombre: su texto es "Marca | Nombre". */
+  /**
+   * El elemento que lleva el nombre: su texto es "Marca | Nombre". En el modal del buscador es un
+   * enlace a la PDP (`<a>` con un `<span>`, comprobado 2026-12-14); en otras superficies, un botón.
+   */
   get nombre(): Locator {
-    return this.root.locator('button').filter({ hasText: ' | ' }).first();
+    return this.root.locator('a, button').filter({ hasText: ' | ' }).locator('visible=true').first();
   }
 
   get agregar(): Locator {

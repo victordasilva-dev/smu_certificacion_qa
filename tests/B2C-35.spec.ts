@@ -1734,5 +1734,41 @@ test.describe('B2C-35 — Listado de productos por categoria', () => {
       await plp.liberarProductos();
       await plp.capturarEvidencia(cp);
     });
+
+    test('TC-B2C35-M-045 · Verificar que una PLP con 50 productos o menos no activa el scroll infinito (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C35-M-045';
+      test.setTimeout(120000);
+      const url = tokenExigido(testData, 'PLP_URL_HASTA_50');
+      const bloques: string[] = [];
+      page.on('request', (r) => {
+        if (/product-search.*[?&]offset=[1-9]/.test(r.url())) bloques.push(r.url());
+      });
+      const plp = await new PLPCategoriaPage(page, rutaDe(url)).goto();
+      await expect(plp.enlacesDeProducto.first()).toBeVisible({ timeout: 30000 });
+      const declarados = await plp.productosDeclarados();
+      exigir(declarados !== null && declarados >= 1 && declarados <= 50, `{PLP_URL_HASTA_50} (${slugDe(url)}) declara ${declarados} productos: el caso pide entre 1 y 50`);
+      await plp.capturarEvidencia(cp, 3, `título con ${declarados} productos`, { elemento: plp.contador });
+
+      // Paso 4 — scroll hasta el final y seguir haciendo scroll. Las tarjetas se cuentan por producto
+      // distinto: un producto sin foto rinde también su imagen como enlace con texto.
+      const scroll = await plp.cargarPorScroll(4);
+      const grilla = await plp.productosEnLaGrilla();
+      test.info().annotations.push({
+        type: 'scroll',
+        description: `crecimientos ${scroll.crecimientos.map((c) => `${c.tarjetas}/${c.distintos}`).join(' → ')} · final ${grilla.distintos} distintos de ${declarados} · pedidos de bloque: ${bloques.length}`,
+      });
+      // El scroll termina en el footer: se vuelve al último producto para que la captura muestre el
+      // final de la grilla, que es donde aparecería el «…».
+      await plp.enlacesDeProducto.last().scrollIntoViewIfNeeded();
+      await page.mouse.wheel(0, 250);
+      await plp.capturarEvidencia(cp, 4, `final del listado tras seguir haciendo scroll (${grilla.distintos} productos)`);
+
+      expect(grilla.distintos, 'la PLP lista todos los productos del título').toBe(declarados);
+      expect(new Set(scroll.crecimientos.map((c) => c.distintos)).size, 'al seguir haciendo scroll no se agregan productos').toBe(1);
+      expect(bloques, 'no se pide un bloque siguiente').toEqual([]);
+      await expect(plp.indicadorCargaMas, 'no aparece el indicador de carga «…»').toHaveCount(0);
+      expect(scroll.paginacion, 'sin paginación').toBe(false);
+      await plp.capturarEvidencia(cp);
+    });
   });
 });

@@ -7,6 +7,7 @@ import { HeaderFull } from './pages/HeaderFull';
 import { MetodoEntregaModal } from './pages/MetodoEntregaModal';
 import { AgotarseModal } from './pages/AgotarseModal';
 import { LoginModal } from './pages/LoginModal';
+import { exigir } from './support/precondicion';
 
 /**
  * B2C-18 — Search Results Page (SRP).
@@ -814,6 +815,67 @@ test.describe('B2C-18 — Search Results Page', () => {
       });
       await srp.capturarEvidencia(cp);
     });
+
+    test('TC-B2C18-D-034 · Una SRP con 50 productos o menos no muestra el componente de paginación (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C18-D-034';
+      const termino = terminoDeclarado(testData, 'SEARCH_TERM_HASTA_50_SKUS');
+      const srp = await abrirSRP(page, termino);
+      await srp.esperarInteractiva();
+      const total = await srp.conteoDeclarado();
+      exigir(total !== null && total >= 1 && total <= 50, `{SEARCH_TERM_HASTA_50_SKUS} ("${termino}") no devuelve entre 1 y 50 productos (anuncia ${total})`);
+      await srp.capturarEvidencia(cp, 5, `SRP de "${termino}" con ${total} productos`, { elemento: srp.contador });
+
+      await srp.shelves.last().scrollIntoViewIfNeeded();
+      await srp.capturarEvidencia(cp, 6, 'final del listado');
+      expect(await srp.shelves.count(), 'la SRP lista todos los productos del resultado').toBe(total);
+      await expect(srp.paginacion, 'bajo el listado no se muestra paginación').toHaveCount(0);
+      await srp.capturarEvidencia(cp, undefined, undefined, { fullPage: true });
+    });
+
+    test('TC-B2C18-D-035 · La última página de la SRP muestra solo los productos restantes (Desktop)', async ({
+      page,
+      testData,
+    }) => {
+      test.setTimeout(180000);
+      const cp = 'TC-B2C18-D-035';
+      const termino = terminoDeclarado(testData, 'SEARCH_TERM_50+_SKUS');
+      const srp = await abrirSRP(page, termino);
+      await srp.esperarInteractiva();
+      const total = await srp.conteoDeclarado();
+      exigir(total !== null && total > 50 && total % 50 !== 0, `{SEARCH_TERM_50+_SKUS} ("${termino}") no devuelve más de 50 productos en cantidad no múltiplo de 50 (anuncia ${total})`);
+      const paginas = Math.ceil(total! / 50);
+      const restantes = total! - 50 * (paginas - 1);
+      await srp.capturarEvidencia(cp, 5, `página 1 de "${termino}": ${total} productos, ${paginas} páginas`);
+
+      // Productos de todas las páginas anteriores a la última, para buscar repetidos.
+      const anteriores: string[] = [];
+      for (let n = 1; n < paginas; n++) {
+        if (n > 1) {
+          await srp.botonDePagina(n).click();
+          await expect(srp.botonDePagina(n)).toHaveAttribute('aria-current', 'page');
+          await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+        }
+        anteriores.push(...(await srp.idsDeProductos()));
+      }
+
+      await srp.paginacion.scrollIntoViewIfNeeded();
+      await srp.botonDePagina(paginas).click();
+      await expect(srp.botonDePagina(paginas), 'la última página queda activa').toHaveAttribute('aria-current', 'page');
+      await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+      await expect.poll(() => srp.shelves.count(), { timeout: 20000 }).toBe(restantes);
+      const ultima = await srp.idsDeProductos();
+      await srp.capturarEvidencia(cp, 6, `página ${paginas}: ${ultima.length} productos`);
+
+      expect(ultima.length, `la última página muestra solo los ${restantes} restantes`).toBe(restantes);
+      expect(ultima.filter((id) => anteriores.includes(id)), 'sin productos repetidos de páginas anteriores').toEqual([]);
+      await srp.paginacion.scrollIntoViewIfNeeded();
+      await expect(srp.flechaSiguiente, 'no se puede avanzar a una página siguiente').toHaveCount(0);
+      await srp.capturarEvidencia(cp, 7, `página ${paginas} activa y sin flecha siguiente`, { elemento: srp.paginacion });
+      await srp.capturarEvidencia(cp);
+    });
   });
 
   // ===================================================================== MOBILE
@@ -1315,6 +1377,74 @@ test.describe('B2C-18 — Search Results Page', () => {
       baseURL,
     }) => {
       await casoMonetizacion({ page, testData, baseURL }, 'TC-B2C18-M-015');
+    });
+
+    test('TC-B2C18-M-032 · Una SRP con 50 productos o menos no activa el scroll infinito (Mobile)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C18-M-032';
+      const termino = terminoDeclarado(testData, 'SEARCH_TERM_HASTA_50_SKUS');
+      const srp = await abrirSRP(page, termino);
+      await srp.esperarInteractiva();
+      const total = await srp.conteoDeclarado();
+      exigir(total !== null && total >= 1 && total <= 50, `{SEARCH_TERM_HASTA_50_SKUS} ("${termino}") no devuelve entre 1 y 50 productos (anuncia ${total})`);
+      await srp.capturarEvidencia(cp, 5, `SRP de "${termino}" con ${total} productos`, { elemento: srp.contador });
+
+      const bloques: string[] = [];
+      page.on('request', (r) => {
+        if (/product-search.*[?&]offset=[1-9]/.test(r.url())) bloques.push(r.url());
+      });
+      await srp.observarIndicadorDeCarga();
+      const conteos = await srp.cargarTodoElListado(4);
+      test.info().annotations.push({ type: 'conteos al hacer scroll', description: conteos.join(' → ') });
+      await srp.capturarEvidencia(cp, 6, `final del listado tras seguir haciendo scroll: ${conteos.at(-1)} productos`);
+
+      expect(conteos.at(-1), 'la SRP lista todos los productos del resultado').toBe(total);
+      expect(new Set(conteos).size, 'al seguir haciendo scroll no se agregan productos').toBe(1);
+      expect(bloques, 'no se pide un bloque siguiente').toEqual([]);
+      expect(await srp.indicadoresObservados(), 'no aparece el indicador de carga').toEqual([]);
+      await expect(srp.paginacion, 'no se muestra paginación').toHaveCount(0);
+      await srp.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C18-M-033 · El scroll infinito carga solo los productos restantes en el último bloque (Mobile)', async ({
+      page,
+      testData,
+    }) => {
+      test.setTimeout(180000);
+      const cp = 'TC-B2C18-M-033';
+      const termino = terminoDeclarado(testData, 'SEARCH_TERM_50+_SKUS');
+      const srp = await abrirSRP(page, termino);
+      await srp.esperarInteractiva();
+      const total = await srp.conteoDeclarado();
+      exigir(total !== null && total > 50 && total % 50 !== 0, `{SEARCH_TERM_50+_SKUS} ("${termino}") no devuelve más de 50 productos en cantidad no múltiplo de 50 (anuncia ${total})`);
+      await srp.capturarEvidencia(cp, 5, `SRP de "${termino}" con ${total} productos`, { elemento: srp.contador });
+
+      const conteos = await srp.cargarTodoElListado(12);
+      test.info().annotations.push({ type: 'conteos por bloque', description: conteos.join(' → ') });
+      const ids = await srp.idsDeProductos();
+      await srp.shelves.last().scrollIntoViewIfNeeded();
+      await srp.capturarEvidencia(cp, 6, `todos los bloques cargados: ${ids.length} productos`);
+
+      expect(ids.length, 'el total listado es igual a la cantidad informada').toBe(total);
+      const repetidos = ids.filter((id, i) => ids.indexOf(id) !== i);
+      expect(repetidos, 'sin productos repetidos').toEqual([]);
+      const penultimo = conteos.filter((n) => n < total!).at(-1)!;
+      expect(total! - penultimo, 'el último bloque agrega solo los restantes').toBe(total! % 50);
+
+      // Al final del listado: seguir haciendo scroll no vuelve a cargar.
+      const bloques: string[] = [];
+      page.on('request', (r) => {
+        if (/product-search.*[?&]offset=[1-9]/.test(r.url())) bloques.push(r.url());
+      });
+      await srp.observarIndicadorDeCarga();
+      const despues = await srp.cargarTodoElListado(3);
+      await srp.capturarEvidencia(cp, 7, `al seguir haciendo scroll: ${despues.at(-1)} productos`);
+      expect(despues.at(-1), 'no se agregan productos').toBe(total);
+      expect(bloques, 'no se pide otro bloque').toEqual([]);
+      expect(await srp.indicadoresObservados(), 'no aparece de nuevo el indicador de carga').toEqual([]);
+      await srp.capturarEvidencia(cp);
     });
   });
 });

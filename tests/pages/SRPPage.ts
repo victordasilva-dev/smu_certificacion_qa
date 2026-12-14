@@ -175,6 +175,45 @@ export class SRPPage extends BasePage {
     return textos.filter(Boolean);
   }
 
+  /**
+   * La URL de cada producto de la grilla (el `href` del anchor con su nombre), en orden.
+   *
+   * Identifica al producto sin depender del nombre, que dos SKU pueden compartir: es lo que usan
+   * los TC que comparan páginas o bloques en busca de repetidos (B2C-18 D-035/M-033).
+   */
+  async idsDeProductos(): Promise<string[]> {
+    return this.shelves.evaluateAll((shelves) =>
+      shelves.map((s) => {
+        const a = Array.from(s.querySelectorAll('a[href]')).find(
+          (x) => (x as HTMLElement).innerText.trim() && !/^imagen no disponible$/i.test((x as HTMLElement).innerText.trim()),
+        );
+        return a?.getAttribute('href') ?? '';
+      }),
+    );
+  }
+
+  /**
+   * Desplaza hasta el final del listado una y otra vez, hasta que la cantidad de shelves deje de
+   * crecer (scroll infinito de Mobile). Devuelve la cantidad tras cada desplazamiento.
+   * Explorado en DEV (2026-12-13, "pan molde", 103 productos): 50 → 100 → 103 en ~2,5 s por bloque.
+   */
+  async cargarTodoElListado(maxDesplazamientos = 10): Promise<number[]> {
+    const conteos = [await this.shelves.count()];
+    let estables = 0;
+    for (let i = 0; i < maxDesplazamientos && estables < 2; i++) {
+      await this.shelves.last().scrollIntoViewIfNeeded();
+      await this.page.mouse.wheel(0, 4000);
+      // El pedido del bloque sale al llegar al final, no en el acto: sin este margen el
+      // networkidle se cumple antes de que salga y el conteo se lee viejo.
+      await this.page.waitForTimeout(1500);
+      await this.page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+      const n = await this.shelves.count();
+      estables = n === conteos[conteos.length - 1] ? estables + 1 : 0;
+      conteos.push(n);
+    }
+    return conteos;
+  }
+
   /** El shelf de un producto concreto, buscado por lo que su nombre contiene. */
   shelfConTexto(texto: string | RegExp): ShelfProducto {
     return new ShelfProducto(this.page, this.shelves.filter({ hasText: texto }).first());

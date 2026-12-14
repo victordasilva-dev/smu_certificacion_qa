@@ -12,6 +12,8 @@ import { conEstado } from './support/estadoCompartido';
 import { loginConOtp } from './support/loginOtp';
 import { exigir, exigirVisible } from './support/precondicion';
 import { BloqueDePreciosShelf } from './pages/BloqueDePreciosShelf';
+import { MetodoEntregaModal } from './pages/MetodoEntregaModal';
+import { HeaderFull } from './pages/HeaderFull';
 
 /**
  * B2C-64 — Shelf simplificada (modal de buscador y modales de promoción).
@@ -543,6 +545,143 @@ test.describe('B2C-64 — Shelf simplificada', () => {
       });
 
     });
+
+    // --- Corrida 2026-12-14: favoritos, agregar y navegación a la PDP (D/M-026…029) -------------
+    test.describe(`${sufijo} — accionables de la shelf (invitado)`, () => {
+      test.use(vp);
+
+      test(`TC-64-${L}-026 · Favoritos como invitado abre el modal de inicio de sesión (${sufijo})`, async ({ page, testData }) => {
+        const cp = `TC-64-${L}-026`;
+        test.setTimeout(180000);
+        const sku = req(testData, 'SKU_VALID_001');
+        let { home, item } = await shelfDe(page, ff, sku);
+        await expect(item.favoritos.first(), 'el corazón empieza sin marcar').toHaveAttribute('aria-label', 'Guardar en favoritos');
+        await home.capturarEvidencia(cp, 3, 'shelf simplificada antes de tocar Favoritos', { elemento: item.root });
+        // Paso 4 — clic en el corazón.
+        await item.favoritos.first().click();
+        const modalLogin = page.getByRole('dialog').filter({ hasText: /iniciar sesi[óo]n o registrarse|ingresa aqu[íi]/i }).last();
+        await expect(modalLogin, 'se abre el modal "Iniciar sesión o registrarse"').toBeVisible({ timeout: 20000 });
+        await home.capturarEvidencia(cp, 4, 'modal de inicio de sesion tras tocar Favoritos');
+        // En Mobile el login ocupa toda la pantalla y tapa el buscador: se cierra (X) para mirar el ícono.
+        if (!(await item.favoritos.first().isVisible().catch(() => false))) {
+          await modalLogin.getByRole('button', { name: /cerrar|close/i }).first().click().catch(() => page.keyboard.press('Escape'));
+          await expect(modalLogin, 'el login se cierra').toBeHidden({ timeout: 15000 });
+        }
+        if (!(await item.favoritos.first().isVisible().catch(() => false))) ({ home, item } = await shelfDe(page, ff, sku));
+        await home.capturarEvidencia(cp, 5, 'icono de Favoritos tras cerrar el login', { elemento: item.root });
+        await expect(item.favoritos.first(), 'el ícono no cambia de estado').toHaveAttribute('aria-label', 'Guardar en favoritos');
+        expect(await item.favoritos.first().getAttribute('aria-pressed'), 'el producto no queda marcado').not.toBe('true');
+        await home.capturarEvidencia(cp);
+      });
+
+      test(`TC-64-${L}-028 · Agregar desde la shelf del modal y aumentar con el stepper (${sufijo})`, async ({ page, testData }) => {
+        const cp = `TC-64-${L}-028`;
+        test.setTimeout(300000);
+        const sku = req(testData, 'SKU_VALID_001');
+        // Paso 1 — método de entrega configurado (despacho a la dirección declarada).
+        await fijarDespacho(page, req(testData, 'DIRECCION_DESPACHO_001'));
+        const header = new HeaderFull(page);
+        const { home, item } = await shelfDe(page, ff, sku);
+        const tarjeta = new ShelfProducto(page, item.root);
+        exigir((await tarjeta.cantidadEnCarro()) === null, `{SKU_VALID_001} ${sku} ya está en el carro`);
+        const inicial = (await header.conteoAnunciadoCarrito()) ?? 0;
+        const url = page.url();
+        await home.capturarEvidencia(cp, 3, 'shelf simplificada con Agregar', { elemento: item.root });
+
+        // Paso 4 — Agregar: 1 unidad, sin salir del modal ni ir a la PDP.
+        await item.agregar.click();
+        await tarjeta.esperarCantidad(1);
+        await expect(tarjeta.quitarDelCarro, 'el stepper muestra el basurero').toBeVisible();
+        await expect(tarjeta.aumentar, 'y el "+"').toBeVisible();
+        await expect.poll(() => header.conteoAnunciadoCarrito(), { timeout: 15000, message: 'el minicarro suma 1' }).toBe(inicial + 1);
+        expect(page.url(), 'no navega a la PDP').toBe(url);
+        await expect(item.root, 'el modal sigue abierto con la shelf').toBeVisible();
+        await home.capturarEvidencia(cp, 4, 'shelf en carro con cantidad 1', { elemento: item.root });
+
+        // Paso 5 — "+": pasa a 2.
+        await tarjeta.aumentar.click();
+        await tarjeta.esperarCantidad(2);
+        await expect.poll(() => header.conteoAnunciadoCarrito(), { timeout: 15000, message: 'el minicarro suma otra' }).toBe(inicial + 2);
+        expect(page.url(), 'sigue sin navegar').toBe(url);
+        await home.capturarEvidencia(cp, 6, 'cantidad 2 y minicarro actualizado');
+        await home.capturarEvidencia(cp);
+      });
+
+      test(`TC-64-${L}-029 · Imagen y nombre llevan a la PDP; Favoritos y Agregar no (${sufijo})`, async ({ page, testData }) => {
+        const cp = `TC-64-${L}-029`;
+        test.setTimeout(300000);
+        const sku = req(testData, 'SKU_VALID_001');
+        const esPdp = (u: string) => u.includes(sku) && !/[?&]q=/.test(u);
+
+        // Pasos 3 y 4 — imagen.
+        let { home, item } = await shelfDe(page, ff, sku);
+        await item.imagen.first().click();
+        await expect.poll(() => page.url(), { timeout: 30000, message: 'la imagen carga la PDP' }).toContain(sku);
+        await expect(new BuscadorModal(page, ff).contenedor.locator('visible=true'), 'el modal se cierra').toHaveCount(0, { timeout: 15000 });
+        await home.capturarEvidencia(cp, 4, 'PDP abierta desde la imagen');
+
+        // Pasos 5 y 6 — nombre.
+        ({ home, item } = await shelfDe(page, ff, sku));
+        await item.nombre.click();
+        await expect.poll(() => page.url(), { timeout: 30000, message: 'el nombre carga la PDP' }).toContain(sku);
+        await expect(new BuscadorModal(page, ff).contenedor.locator('visible=true'), 'el modal se cierra').toHaveCount(0, { timeout: 15000 });
+        await home.capturarEvidencia(cp, 6, 'PDP abierta desde el nombre');
+
+        // Favoritos y Agregar no redirigen a la PDP.
+        ({ home, item } = await shelfDe(page, ff, sku));
+        const antes = page.url();
+        await item.favoritos.first().click();
+        await page.waitForTimeout(3000);
+        expect(esPdp(page.url()) && page.url() !== antes, 'Favoritos no lleva a la PDP').toBe(false);
+        await page.keyboard.press('Escape');
+        ({ home, item } = await shelfDe(page, ff, sku));
+        await item.agregar.click();
+        await page.waitForTimeout(3000);
+        expect(page.url(), 'Agregar no lleva a la PDP').not.toMatch(new RegExp(`/(product|p)/[^?]*${sku}`));
+        await home.capturarEvidencia(cp, 7, 'tras Favoritos y Agregar el sitio no navega a la PDP');
+        await home.capturarEvidencia(cp);
+      });
+    });
+
+    test.describe(`${sufijo} — favoritos logueado`, { tag: '@otp' }, () => {
+      test.use({ ...vp, storageState: sesionComprador });
+
+      test(`TC-64-${L}-027 · Marcar y desmarcar Favoritos desde la shelf del modal (${sufijo})`, async ({ page, testData }) => {
+        const cp = `TC-64-${L}-027`;
+        test.setTimeout(300000);
+        const sku = req(testData, 'SKU_VALID_001');
+        await exigirSesion(page);
+        let { home, item } = await shelfDe(page, ff, sku);
+        exigir((await item.favoritos.first().getAttribute('aria-label')) === 'Guardar en favoritos', `{SKU_VALID_001} ${sku} ya está en los favoritos de {COMPRADOR_USER}`);
+        await home.capturarEvidencia(cp, 3, 'shelf sin marcar como favorito', { elemento: item.root });
+
+        // Paso 4 — marcar.
+        await item.favoritos.first().click();
+        await expect(item.favoritos.first(), 'el ícono queda activo').toHaveAttribute('aria-label', 'Quitar de favoritos', { timeout: 15000 });
+        await home.capturarEvidencia(cp, 4, 'favorito marcado', { elemento: item.root });
+
+        // Paso 5 — aparece en Mis Favoritos.
+        await page.goto('/account/mis-favoritos');
+        const enLista = page.locator(`main a[href*="${sku}"], main img[src*="${sku}"]`).first();
+        await expect(enLista, 'el producto aparece en Mis Favoritos').toBeVisible({ timeout: 30000 });
+        await home.capturarEvidencia(cp, 5, 'Mis Favoritos con el producto');
+
+        // Paso 6 — desmarcar desde el modal.
+        ({ home, item } = await shelfDe(page, ff, sku));
+        await expect(item.favoritos.first(), 'el modal lo muestra marcado').toHaveAttribute('aria-label', 'Quitar de favoritos', { timeout: 15000 });
+        await item.favoritos.first().click();
+        await expect(item.favoritos.first(), 'el ícono vuelve a inactivo').toHaveAttribute('aria-label', 'Guardar en favoritos', { timeout: 15000 });
+        await home.capturarEvidencia(cp, 6, 'favorito desmarcado', { elemento: item.root });
+
+        // Paso 7 — sale de Mis Favoritos.
+        await page.goto('/account/mis-favoritos');
+        await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+        await page.waitForTimeout(3000);
+        await expect(page.locator(`main a[href*="${sku}"], main img[src*="${sku}"]`), 'el producto sale de Mis Favoritos').toHaveCount(0, { timeout: 20000 });
+        await home.capturarEvidencia(cp, 7, 'Mis Favoritos sin el producto');
+        await home.capturarEvidencia(cp);
+      });
+    });
   }
 
   test.describe('Mobile — invitado, cucarda y galería (re-ejecución)', () => {
@@ -658,6 +797,15 @@ async function atributosDelProducto(page: Page, sku: string): Promise<Record<str
 }
 
 const clp = (n: number) => `$${n.toLocaleString('es-CL')}`;
+
+/** Deja "Despacho a domicilio" con `direccion` como invitado, desde el Home (mismo flujo que B2C-36). */
+async function fijarDespacho(page: Page, direccion: string): Promise<void> {
+  const home = await new HomePage(page).goto();
+  await home.header.storeLocator.click();
+  const modal = await new MetodoEntregaModal(page).esperarAbierto();
+  const calleYNumero = direccion.match(/^(.*?\d+)/)![1].replace(/^\S+\.\s+/, '');
+  await modal.fijarDireccionComoInvitado(direccion, new RegExp(calleYNumero.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'), 'i'));
+}
 
 async function exigirSesion(page: Page): Promise<void> {
   await page.goto('/');

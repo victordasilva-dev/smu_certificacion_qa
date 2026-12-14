@@ -443,6 +443,11 @@ export class PLPCategoriaPage extends BasePage {
     );
   }
 
+  /** El indicador "…" del scroll infinito de Mobile, al pie de la grilla (mismo que en el Home). */
+  get indicadorCargaMas(): Locator {
+    return this.page.locator('main [aria-label="Cargando más productos"]').first();
+  }
+
   /** Enlaces-nombre de las tarjetas de la grilla en Mobile. */
   get enlacesDeProducto(): Locator {
     return this.main.locator('a[href$=".html"]').filter({ hasText: /\S/ });

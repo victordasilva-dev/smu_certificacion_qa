@@ -1,5 +1,5 @@
 {
-  "plugin_version": "1.27.0",
+  "plugin_version": "1.28.0",
   "files": {
     ".env.example": "4bd499947eefd96c1c6fd0e0c4752ad3b71c4e8820a9e74269192e3adf161304",
     ".gitignore": "70bd1a90b2338cf1cc559fdcafb037753d995d5cdbdfa46fe32d86db5d118c37",

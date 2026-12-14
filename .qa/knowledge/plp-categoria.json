@@ -138,7 +138,10 @@
     "GRID DE BANNERS: el storefront lo pinta ARRIBA del titulo con el body de <cat>-plp-grid-banner solo si la categoria no tiene banner circular (si lo tiene, usa el body del circular). Por URL directa y desde el menu del Home llega por SSR: para bloquear su request hay que entrar desde la PLP padre (navegacion en cliente) y en un contexto sin cache previa de esa PLP.",
     "CONTENT ASSETS existentes piden Lock antes de editar (si no, Apply no guarda y el campo engaña). Content Assets nuevos no. La API shopper-experience cachea (sfdc_cache_status HIT): tras editar/borrar hay que invalidar 'Entire Page Cache for Site' (Administration › Manage Sites › Unimarc › Cache, el boton que precede a esa celda) + b2c mrt env invalidate.",
     "PAGE DESIGNER home-page › Carrusel_Banner: 4 Banner Item; 'Link destino' es un selector (boton Edit → pestaña External → Create Link → Apply). La pagina esta publicada: el cambio sale al storefront sin publicar. Para salir del editor: el link 'Back' (por texto).",
-    "Script .qa/run/invalidar-bm.sh: invalida la page cache de Unimarc (sesion playwright-cli b2c35-bm ya logueada) y la CDN de MRT."
+    "Script .qa/run/invalidar-bm.sh: invalida la page cache de Unimarc (sesion playwright-cli b2c35-bm ya logueada) y la CDN de MRT.",
+    "B2C-35 (2026-12-13): PLPs con ≤50 productos en DEV: carnes_cerdo 16 ({PLP_URL_HASTA_50}), despensa_coctel-y-snacks_papas-fritas 15, quesos-y-fiambres_quesos 7, carnes_cerdo_chuleta 4. Sin pedidos offset>0 ni indicador «…» (aria-label 'Cargando más productos') al seguir haciendo scroll.",
+    "Los productos QA sin foto rinden la imagen como enlace .html con texto 'Imagen no disponible': contar productos por href distinto (productosEnLaGrilla().distintos), no por enlaces con texto.",
+    "En Mobile, scrollTo(fondo) termina en el footer: para evidenciar el final de la grilla hay que volver al último producto antes de capturar."
   ],
   "page_objects": {
     "exists": true,
