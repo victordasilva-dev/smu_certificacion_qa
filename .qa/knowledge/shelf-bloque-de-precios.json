@@ -1,6 +1,6 @@
 {
   "flow": "shelf-bloque-de-precios",
-  "last_updated": "2026-11-16T23:20:00Z",
+  "last_updated": "2026-12-14",
   "version": 3,
   "description": "Bloque de precios DEL SHELF de la PLP/SRP: precio lista, precio de socio (rombo), precios compuestos NxM / NxPrecio, PPUM por precio y badges de promocion. Es el objeto de la HU B2C-62. Comparte reglas con el de la PDP, modelado en [[pdp-bloque-de-precios]]; aqui viven las medidas tomadas sobre el shelf, que no son las mismas.",
   "source": {
@@ -98,7 +98,11 @@
     "2026-11-30 (B2C-64 WEB): c_unipayPrice/c_bancoEstadoPrice/c_diamantePrice de 674114, 674831 y QA-B2C31-3PRECIOS aparecieron VACIOS (algun proceso del ambiente los limpia). Se cargaron en BM (Products › <SKU> › Lock › 'Precio Unipay (CLP)' / 'Precio BancoEstado (CLP)'): 674114 unipay 1190, 674831 BE 4990, y la shelf los muestra al instante como 'Unipay $1.190' / 'Banco Estado $4.990'. Verificar los atributos en la API antes de correr (atributosDelProducto en B2C-64.spec.ts).",
     "PROMO DE PRECIO FIJO (178089): la shelf simplificada muestra '23%' y '$1.550' tachado SIN el rotulo 'Antes:' (la % off si lo muestra: 'Antes: $2.890'). Bugs B2C-1642 (Desktop) y B2C-1643 (Mobile).",
     "SHELF SIMPLIFICADA: el boton de favoritos dice 'Quitar de favoritos' si el producto ya esta en favoritos de la cuenta (029403-KG y 666200-UN para {COMPRADOR_USER}); anclar por ambos aria-label. El nombre 'Marca | Nombre' puede venir en button o en a.",
-    "LOGIN OTP {COMPRADOR_USER} funciona otra vez (LOG-100 del 2026-11-18 resuelto). En webkit Mobile el login con OTP + caso supera 180 s: test.setTimeout(300000) en los casos de la cuenta con membresia."
+    "LOGIN OTP {COMPRADOR_USER} funciona otra vez (LOG-100 del 2026-11-18 resuelto). En webkit Mobile el login con OTP + caso supera 180 s: test.setTimeout(300000) en los casos de la cuenta con membresia.",
+    "CARRO + UNIPAY (B2C-44, 2026-12-14): con c_unipayPrice cargado, el shelf del carro muestra «$X c/u» y debajo el tag Unipay (ícono «unipay» + «$Y c/u» en verde agua); la tarjeta muestra «Subtotal» y «Subtotal con Unipay» con ícono, y se recalculan al sumar/eliminar sin recargar (2·X+P / 2·Y+P OK).",
+    "DEFECTO CARRO (B2C-1725..1728): un ítem con promo % + Unipay muestra en el carro solo «$2.511 c/u» + Unipay «$2.400 c/u», sin badge %, sin «Antes:» y sin PPUM; la PDP sí los muestra.",
+    "DATA B2C-44: no hay en DEV un pesable con descuento %; se usó Mangos granel 500 g 037972-KG con promo QA-PROMO-B2C44-PESABLE (10%, import Promotions XML, se borra con el mismo XML en modo DELETE). c_unipayPrice llega a la tienda al instante tras guardarlo.",
+    "BM EDITAR ATRIBUTO DE PRODUCTO: la página tiene varios formularios con «Apply» (name=update); el primero NO es el del campo. Tomar el input con xpath //td[starts-with(normalize-space(.),\"Precio Unipay (CLP)\")]/following::input[@type=\"text\"][1] y su Apply con ancestor::form[1]; releer el valor tras Unlock (se guarda como «4,250»)."
   ],
   "page_objects": {
     "exists": true,

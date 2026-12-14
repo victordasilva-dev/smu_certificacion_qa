@@ -1,7 +1,7 @@
 {
   "flow": "carro-no-disponibles",
   "version": 2,
-  "last_updated": "2026-12-11T17:00:00Z",
+  "last_updated": "2026-12-14",
   "description": "Carro (/cart) con ítems no disponibles (B2C-37 CA3–CA6, B2C-39, B2C-40). POM tests/pages/CarroSecciones.ts; casos en tests/B2C-37.spec.ts (prepararNoDisponible).",
   "source": {
     "suite": "B2C-39",
@@ -89,7 +89,14 @@
     "2026-12-13: al llegar al máximo el «+» se reemplaza por un TEXTO «Máx» (no <button>, sin rol) y el «Sumar» desaparece; toast «Alcanzaste el máximo de productos» con botón «Cerrar el aviso». Pesables: el stock se cuenta en unidades de 0,5 kg (38019-KG stock 4 = 2,0 kg).",
     "2026-12-13: toasts de error CRT-021/022/023 con X; persisten hasta cerrarlos. Para provocarlos: bloquear escrituras a */baskets/*/items/* (CART_ITEM_API_ENDPOINT genérico). En WebKit hace falta serviceWorkers:'block' para que page.route intercepte.",
     "2026-12-13: SWIPE TO DELETE (Mobile) existe y revela un botón rojo «Eliminar» con tacho (mismo aria-label «Eliminar <nombre>»; en no disponibles solo «Eliminar»), pero SOLO con toques reales: Chromium --mobile + CDP Input.dispatchTouchEvent. Mouse, Touch/TouchEvent sintéticos y WebKit en Windows no lo disparan.",
-    "2026-12-13: inventarios: Calle Uno 23 La Florida = smu-inv-uni-581 (638426003-UN stock 5, 38019-KG stock 4, QA-B2C35-01 stock 50); Los Leones = smu-inv-uni-333."
+    "2026-12-13: inventarios: Calle Uno 23 La Florida = smu-inv-uni-581 (638426003-UN stock 5, 38019-KG stock 4, QA-B2C35-01 stock 50); Los Leones = smu-inv-uni-333.",
+    "B2C-39 (2026-12-14): precondición «ítem no disponible» = cuenta en retiro «Los Leones» (en la lista de tiendas sin «Unimarc»), BM smu-inv-uni-333 crear:50 → agregar → 0; esperar PDP «Pronto disponible» y luego la sección del carro (recargar cada 10 s, hasta 5 min).",
+    "No vaciar el carro para armar la precondición: vaciar a veces devuelve la entrega a despacho «Calle Uno 23» y el stock se mide en otra tienda. Agregar primero y quitar sobrantes con «Eliminar».",
+    "Segundo no disponible: QA-B2C62-OFERTA (966668-KG no sirve). Ambos registros en 333 son temporales: borrarlos al terminar.",
+    "Drawer «Están de vuelta» (data-testid sf-restock-confirm) aparece tras cambios en el carro y deja el footer aria-hidden: cerrarlo antes de buscar contentinfo/CTA.",
+    "OTP: el modal de login se confirma con «Validar»; el de cambio de tienda con «Continuar». Con el carro vacío, cambiar a despacho no pide OTP.",
+    "Invitado: con stock 0 la PDP muestra «Pronto disponible» pero el carro del invitado no marca el ítem como no disponible (D-010/M-010 en Bloqueado Data, igual que B2C-46).",
+    "Mobile (webkit): cada «Sumar <producto>» tiene una copia oculta; usar locator(\"visible=true\"). La cantidad «1 un.» está en la tarjeta (ancestro que contiene «c/u»), no en el contenedor de botones, y su textContent va pegado («instrucciones1 un.»)."
   ],
   "page_objects": {
     "exists": true,
@@ -109,6 +116,11 @@
           "note": "aún sin locators de no disponibles"
         }
       }
+    },
+    {
+      "date": "2026-12-14",
+      "suite": "B2C-39 WEB",
+      "result": "18 Aprobado, 2 Bloqueado Data (invitado)"
     }
   ]
 }
