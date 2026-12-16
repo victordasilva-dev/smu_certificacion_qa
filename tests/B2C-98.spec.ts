@@ -842,3 +842,106 @@ test.describe('B2C-98 — SP1 en {PLP_FILTROS_URL}', () => {
     test('TC-B2C98-M-016 · Aplicar filtros combinados de Marca, Tipo de envase y Formato (Mobile)', async ({ page, testData }) => { await casoCombinados(page, testData, 'TC-B2C98-M-016'); });
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// SP1 2026-12-14: filas agregadas por la observación del 30-11.
+// ---------------------------------------------------------------------------------------------
+
+/** "Formato=Nada" → sección y opción. Sin prefijo, se busca en Tipo de envase y Formato. */
+function seccionYOpcion(valor: string): { s: Seccion[]; opcion: string } {
+  const m = valor.match(/^\s*(tipo de envase|envase|formato)\s*=\s*(.+)$/i);
+  if (!m) return { s: ['envase', 'formato'], opcion: valor.trim() };
+  return { s: [/formato/i.test(m[1]) ? 'formato' : 'envase'], opcion: m[2].trim() };
+}
+
+async function casoSinProductosNoSeLista(page: Page, testData: Datos, cp: string, s: Seccion, opcion: string): Promise<void> {
+  const listado = await abrirContexto(page, testData);
+  const panel = await listado.abrirPanelDeFiltros();
+  await exigirMasDeCinco(panel, s);
+  await panel.clicVerTodas(SECCION[s]);
+  const opciones = await panel.etiquetasDeCasillas(SECCION[s]);
+  await listado.capturarEvidencia(cp, 3, `${s}: todas las opciones`, { elemento: panel.contenedorDe(SECCION[s]) });
+  test.info().annotations.push({ type: 'opciones', description: opciones.join(', ') });
+  expect(opciones.length, 'el listado trae opciones').toBeGreaterThan(5);
+  expect(opciones.map(normalizar), `"${opcion}" no aparece en el listado de ${s}`).not.toContain(normalizar(opcion));
+  await listado.capturarEvidencia(cp);
+}
+
+async function casoBusquedaFiltra(page: Page, testData: Datos, cp: string): Promise<void> {
+  const texto = tok(testData, 'TEXTO_BUSQUEDA_MARCA');
+  const listado = await abrirContexto(page, testData);
+  const panel = await listado.abrirPanelDeFiltros();
+  await exigirMasDeCinco(panel, 'marca');
+  await panel.clicVerTodas(MARCA);
+  const todas = await panel.etiquetasDeCasillas(MARCA);
+  const esperadas = todas.filter((m) => normalizar(m).includes(normalizar(texto)));
+  exigir(esperadas.length > 0, `{TEXTO_BUSQUEDA_MARCA}="${texto}" no coincide con ninguna marca del contexto (${todas.join(', ')})`);
+  await listado.capturarEvidencia(cp, 3, 'marcas antes de buscar', { elemento: panel.contenedorDe(MARCA) });
+  const url = page.url();
+  let navegaciones = 0;
+  page.on('framenavigated', (f) => { if (f === page.mainFrame()) navegaciones += 1; });
+  await panel.buscarEn(MARCA, texto);
+  await listado.capturarEvidencia(cp, 4, `busqueda "${texto}"`, { elemento: panel.contenedorDe(MARCA) });
+  const mostradas = await panel.etiquetasDeCasillas(MARCA);
+  expect(ordenAlfabetico(mostradas), `solo las marcas que contienen "${texto}"`).toEqual(ordenAlfabetico(esperadas));
+  expect(navegaciones, 'la página no se recarga').toBe(0);
+  expect(page.url(), 'la URL no cambia').toBe(url);
+  expect(panel.refineEnLaUrl('brand'), 'buscar no aplica ningún filtro de marca').toEqual([]);
+  await listado.capturarEvidencia(cp);
+}
+
+async function casoOrAplicado(page: Page, testData: Datos, cp: string, s: Seccion, tA: string, tB: string): Promise<void> {
+  const a = tok(testData, tA);
+  const b = tok(testData, tB);
+  const listado = await abrirContexto(page, testData);
+  const panel = await listado.abrirPanelDeFiltros();
+  await exigirMasDeCinco(panel, s);
+  await panel.clicVerTodas(SECCION[s]);
+  const opciones = await panel.etiquetasDeCasillas(SECCION[s]);
+  exigir(opciones.includes(a) && opciones.includes(b), `{${tA}}="${a}" o {${tB}}="${b}" no están entre las opciones de ${s} (${opciones.join(', ')})`);
+  await alternarExacta(panel, s, a);
+  const soloA = (await panel.conteoDelBoton()) as number;
+  await alternarExacta(panel, s, a);
+  await alternarExacta(panel, s, b);
+  const soloB = (await panel.conteoDelBoton()) as number;
+  await alternarExacta(panel, s, a);
+  const ambos = await panel.conteoDelBoton();
+  if (await panel.hayVerTodas(SECCION[s])) await panel.clicVerTodas(SECCION[s]);
+  await listado.capturarEvidencia(cp, 4, `${a} y ${b} marcadas (boton: ${ambos})`, { elemento: panel.root });
+  test.info().annotations.push({ type: 'conteos', description: `${a}: ${soloA} · ${b}: ${soloB} · ambos: ${ambos}` });
+  expect(soloA, `hay productos con ${a}`).toBeGreaterThan(0);
+  expect(soloB, `hay productos con ${b}`).toBeGreaterThan(0);
+  expect(ambos, `el conteo con las dos es la suma (OR): ${soloA} + ${soloB}`).toBe(soloA + soloB);
+
+  await panel.aplicar();
+  await listado.waitUntilReady();
+  await listado.capturarEvidencia(cp, 5, `listado con ${a} o ${b}`);
+  expect(await panel.estaAbierto(), 'el panel se cierra').toBe(false);
+  const refine = new URL(page.url()).searchParams.getAll('refine').join('&');
+  test.info().annotations.push({ type: 'refine', description: refine });
+  expect(refine, `el filtro lleva ${a}`).toContain(a);
+  expect(refine, `el filtro lleva ${b}`).toContain(b);
+  expect(await listado.conteoDeclarado(), 'el encabezado coincide con el botón').toBe(ambos);
+  await listado.capturarEvidencia(cp);
+}
+
+test.describe('B2C-98 — Observación 30-11 (corrida 2026-12-14)', () => {
+  test.describe('Desktop 1440x900', () => {
+    test.use(DESKTOP);
+    test('TC-B2C98-D-029 · Logica OR entre opciones de Tipo de envase seleccionadas (Desktop)', async ({ page, testData }) => { await casoOrAplicado(page, testData, 'TC-B2C98-D-029', 'envase', 'ENVASE_A', 'ENVASE_B'); });
+    test('TC-B2C98-D-030 · Logica OR entre opciones de Formato seleccionadas (Desktop)', async ({ page, testData }) => { await casoOrAplicado(page, testData, 'TC-B2C98-D-030', 'formato', 'FORMATO_A', 'FORMATO_B'); });
+  });
+
+  test.describe('Mobile 390x844', () => {
+    test.use(MOBILE);
+    test('TC-B2C98-M-017 · Solo se listan marcas con al menos un producto disponible (Mobile)', async ({ page, testData }) => {
+      await casoSinProductosNoSeLista(page, testData, 'TC-B2C98-M-017', 'marca', tok(testData, 'MARCA_SIN_PRODUCTOS'));
+    });
+    test('TC-B2C98-M-018 · Busqueda interna filtra el listado de marcas dinamicamente (Mobile)', async ({ page, testData }) => { await casoBusquedaFiltra(page, testData, 'TC-B2C98-M-018'); });
+    test('TC-B2C98-M-019 · Solo se listan opciones de Tipo de envase o Formato con al menos un producto disponible (Mobile)', async ({ page, testData }) => {
+      const { s, opcion } = seccionYOpcion(tok(testData, 'OPCION_SIN_PRODUCTOS'));
+      for (const x of s) await casoSinProductosNoSeLista(page, testData, 'TC-B2C98-M-019', x, opcion);
+    });
+    test('TC-B2C98-M-020 · Deseleccion del ultimo filtro seleccionado (Mobile)', async ({ page, testData }) => { await casoDeseleccionUltimo(page, testData, 'TC-B2C98-M-020'); });
+  });
+});

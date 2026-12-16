@@ -37,14 +37,71 @@ export interface InstanciaCollage {
  * el collage no tiene `.swiper` ni un solo `button`.
  */
 export class CollageBanners {
+  /**
+   * @param texto Cuando la página tiene varias instancias de la misma variante (la página de
+   * prueba de Page Designer), un texto propio del collage —su título o su texto— la distingue.
+   * Sin él, la primera instancia de la variante.
+   */
   constructor(
     private readonly page: Page,
     private readonly variante: string,
+    private readonly texto?: string,
   ) {}
 
   /** El `div.component` del collage de esta variante. */
   get root(): Locator {
-    return this.page.locator(`div.component:has(> .container > [data-variant="${this.variante}"])`);
+    const todos = this.page.locator(`div.component:has(> .container > [data-variant="${this.variante}"])`);
+    return this.texto ? todos.filter({ hasText: this.texto }).first() : todos;
+  }
+
+  /** ¿Se renderizó esta instancia? (D-007 y D-012 esperan que un collage incompleto no aparezca.) */
+  async renderizado(): Promise<boolean> {
+    return (await this.root.count()) > 0;
+  }
+
+  /** Caja del título y del componente, para decidir alineación izquierda o centrada. */
+  async alineacionDelTitulo(): Promise<{ titulo: string; x: number; centro: number; centroComponente: number; contenidoX: number } | null> {
+    return this.root.evaluate((comp) => {
+      const h = comp.querySelector('h1, h2, h3');
+      if (!h) return null;
+      const r = h.getBoundingClientRect();
+      const c = comp.getBoundingClientRect();
+      const primerBanner = comp.querySelector('a img')?.getBoundingClientRect();
+      return {
+        titulo: (h.textContent ?? '').trim(),
+        x: Math.round(r.left),
+        centro: Math.round(r.left + r.width / 2),
+        centroComponente: Math.round(c.left + c.width / 2),
+        contenidoX: Math.round(primerBanner?.left ?? -1),
+      };
+    });
+  }
+
+  /** Banners por su caja real (imagen), con la imagen que efectivamente se sirve. */
+  async cajasDeBanners(): Promise<Array<{ alt: string; x: number; y: number; ancho: number; alto: number; archivo: string; href: string | null }>> {
+    return this.root.evaluate((comp) =>
+      [...comp.querySelectorAll('a img')].map((i) => {
+        const r = i.getBoundingClientRect();
+        const img = i as HTMLImageElement;
+        return {
+          alt: img.alt,
+          x: Math.round(r.left),
+          y: Math.round(r.top + window.scrollY),
+          ancho: Math.round(r.width),
+          alto: Math.round(r.height),
+          archivo: (img.currentSrc || img.src).split('/').pop()?.split('?')[0] ?? '',
+          href: i.closest('a')?.getAttribute('href') ?? null,
+        };
+      }),
+    );
+  }
+
+  /** Distancia del borde superior del componente al primer banner: crece si hay título o texto. */
+  async alturaDelEncabezado(): Promise<number> {
+    return this.root.evaluate((comp) => {
+      const b = comp.querySelector('a img')?.getBoundingClientRect();
+      return b ? Math.round(b.top - comp.getBoundingClientRect().top) : -1;
+    });
   }
 
   /** El div que lleva el `data-variant`: es el que pinta el fondo del layout. */

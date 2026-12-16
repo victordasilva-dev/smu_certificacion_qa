@@ -1,5 +1,5 @@
 import { Locator, Page } from '@playwright/test';
-import { test, expect } from './support/fixtures';
+import { test, expect, token } from './support/fixtures';
 import { DESKTOP, MOBILE } from './support/viewports';
 import { capturarEvidencia } from './support/evidencia';
 
@@ -268,5 +268,39 @@ test.describe('B2C-81 — Módulo Bomba con Banners', () => {
       await expect(c.getByText(/imagen no disponible/i)).toHaveCount(0);
       await capturarEvidencia(page, 'TC-B2C81-D-020');
     });
+  });
+});
+
+/**
+ * TC-B2C81-D-024 — el fondo del layout. Los pasos 1 y 3 se hacen en Page Designer (Business Manager,
+ * con aprobación del Authenticator): este test cubre los pasos de storefront y se corre una vez por
+ * estado, con QA_D024_FASE=color (paso 2, fondo = {COLOR_FONDO_HEX}) o QA_D024_FASE=vacio (paso 4).
+ */
+test.describe('B2C-81 — Fondo del layout (corrida 2026-12-14)', () => {
+  test.use(DESKTOP);
+  const fase = process.env.QA_D024_FASE;
+  test('TC-B2C81-D-024 · Fondo del layout con color configurado y blanco por defecto (Desktop)', async ({ page, testData }) => {
+    test.skip(!fase, 'los pasos de BM se hacen a mano; correr con QA_D024_FASE=color|vacio');
+    test.setTimeout(240000);
+    const cp = 'TC-B2C81-D-024';
+    const hex = fase === 'color' ? (token(testData, 'COLOR_FONDO_HEX') ?? '') : '#FFFFFF';
+    expect(hex, '{COLOR_FONDO_HEX} resuelto').toMatch(/^#[0-9a-f]{6}$/i);
+    const rgb = (h: string) => `rgb(${parseInt(h.slice(1, 3), 16)}, ${parseInt(h.slice(3, 5), 16)}, ${parseInt(h.slice(5, 7), 16)})`;
+    const c = await abrir(page, 'a', cp);
+    // El color se aplica al contenedor del layout: el primer fondo no transparente desde el componente hacia adentro.
+    const fondoDelLayout = () => c.evaluate((raiz) => {
+      for (const e of [raiz, ...Array.from(raiz.querySelectorAll('*'))]) {
+        const b = getComputedStyle(e).backgroundColor;
+        if (b && b !== 'rgba(0, 0, 0, 0)' && b !== 'transparent') return b;
+      }
+      return 'rgba(0, 0, 0, 0)';
+    });
+    await expect.poll(fondoDelLayout, { timeout: 30000, message: `fondo del layout ${hex}` }).toBe(rgb(hex));
+    test.info().annotations.push({ type: 'fondo', description: `${fase}: ${await fondoDelLayout()}` });
+    await expect(logo(c), 'el logo se sigue mostrando').toBeVisible();
+    await expect(reloj(c), 'el contador se sigue mostrando').toBeVisible();
+    await expect(banners(c).first(), 'el slider se sigue mostrando').toBeVisible();
+    await capturarEvidencia(page, cp, fase === 'color' ? 2 : 4, fase === 'color' ? `fondo ${hex} en el storefront` : 'sin color: fondo blanco');
+    if (fase === 'vacio') await capturarEvidencia(page, cp);
   });
 });

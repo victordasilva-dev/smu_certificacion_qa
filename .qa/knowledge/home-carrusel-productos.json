@@ -107,7 +107,27 @@
   "ESTADO 2026-11-30: el banner T1 de 'Frescura y calidad' tiene la imagen rota y muestra 'Imagen no disponible' (sirve para M-012/D-011). Frescura es colección bebes-y-ninos con 3 productos: {CATEGORY_N1_WO_PRODS} 'Bebés y Niños' ya NO está vacía. Categorías sin productos en DEV: despensa_productos-naturales, suavizante, aceite-y-alinos, arroz-y-legumbres, entre otras.",
   "AGREGAR COMO INVITADO SIN DIRECCIÓN (2026-11-30): abre 'Elige tu método de entrega' (antes sumaba directo). 675191-UN tiene stock con Calle Uno 23, La Florida, y NO en Lo Barnechea (14833), donde muestra 'Pronto disponible' + 'Ver similares'.",
   "PD CARRUSEL: 'Categoría de la colección' se cambia con el botón junto al textbox (Select Categories: quitar el seleccionado, buscar, clic en 'Select Item', Save) y LUEGO 'Apply' en el panel; sin Apply no se guarda aunque el campo muestre el valor nuevo. Verificar recargando PD. Tras invalidar BM + MRT, el storefront lo refleja en menos de 1 minuto.",
-  "BM LOGIN: la pantalla de re-login recuerda el usuario y pide solo la contraseña (un solo input password); escribir el usuario ahí da 'Invalid username or password'. Si la verificación del Authenticator expira pasa a pedir código: 'Cancelar verificación' y volver a loguear reenvía el push."
+  "BM LOGIN: la pantalla de re-login recuerda el usuario y pide solo la contraseña (un solo input password); escribir el usuario ahí da 'Invalid username or password'. Si la verificación del Authenticator expira pasa a pedir código: 'Cancelar verificación' y volver a loguear reenvía el push.",
+  {
+   "fecha": "2026-12-14",
+   "fuente": "B2C-75 BM-010",
+   "texto": "Page Designer: 'Color de fondo del layout' es obligatorio en T1, T2 y T3. Vacío → error 'Enter a value for \"Color de fondo del layout\"' y Apply deshabilitado; no viene precargado con #FFFFFF. Bug B2C-1730 (el CA dice 'Por defecto es blanco')."
+  },
+  {
+   "fecha": "2026-12-14",
+   "fuente": "B2C-75 BM-011",
+   "texto": "Insertar: Add component to Main Content › buscar 'productos' › 'Carrusel de productos' (ux_assets). El panel tarda en cargar: esperar a que aparezca el label 'Variante de presentación'. Elegir variante por índice (selectOption({index:1|2|3}) = T1|T2|T3); por label con raya larga no matchea."
+  },
+  {
+   "fecha": "2026-12-14",
+   "fuente": "B2C-75 BM-011",
+   "texto": "Imágenes del banner T1: botón carpeta a la derecha de cada imagen; el picker abre en locale default › images (expandir) › unimarc-home › p.ej. banner-milka.png › Select. Enlace del banner: botón 'Create' abre el link builder; escribir la URL y 'Create Link'."
+  },
+  {
+   "fecha": "2026-12-14",
+   "fuente": "B2C-75 BM-011",
+   "texto": "Storefront: el componente no lleva data-promotion-id; el id del div del componente es el id de Page Designer (sacarlo de #mobify-data, typeId productCarousel, data.promotionId). Sin Título ni Texto no se renderiza encabezado; en modo colección queda solo el enlace 'Mostrar todo' (≈26 px) arriba a la derecha. T1 desktop: banner 480x553 a la izquierda + swiper 776 px; mobile: banner 358x150 + swiper debajo."
+  }
  ],
  "history": []
 }

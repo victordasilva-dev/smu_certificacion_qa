@@ -298,3 +298,56 @@ test.describe('B2C-101 — Tolerancia del buscador', () => {
     });
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// SP1 2026-12-14: D-010 y D-011 con data registrada con autorización: {SEARCH_FRAGMENTO}=yogh,
+// {TERMINO_SOLO_DESCRIPCION}=catalogo y {SKU_TERMINO_DESCRIPCION}=QA-B2C62-OFERTA (único producto
+// de DEV con una descripción cuya palabra no está en el nombre; los productos reales no traen
+// descripción).
+// ---------------------------------------------------------------------------------------------
+test.describe('B2C-101 — Fragmento y descripción (corrida 2026-12-14)', () => {
+  test.use(DESKTOP_1280);
+
+  test('TC-B2C-101-D-010 · Búsqueda por fragmento de palabra muestra productos de la palabra completa (Desktop)', async ({ page, testData }) => {
+    const cp = 'TC-B2C-101-D-010';
+    const fragmento = declarado(testData, 'SEARCH_FRAGMENTO');
+    const srp = await buscarDesdeElHome(page, 'desktop', cp, fragmento);
+    await esperarConResultados(srp);
+    const nombres = await srp.nombresDeProductos();
+    const re = new RegExp(`\\b${fragmento}\\p{L}+`, 'iu');
+    const completan = nombres.filter((n) => re.test(n));
+    test.info().annotations.push({ type: 'resultados', description: `${completan.length}/${nombres.length}: ${nombres.slice(0, 12).join(' · ')}` });
+    expect(nombres.some((n) => new RegExp(`\\b${fragmento}\\b`, 'iu').test(n)), `"${fragmento}" no es una palabra completa del catálogo`).toBe(false);
+    expect(completan.length, `productos con una palabra que completa "${fragmento}": ${nombres.join(' · ')}`).toBeGreaterThan(1);
+    expect(completan.length, 'la mayoría de los resultados son de la palabra completa').toBeGreaterThan(nombres.length / 2);
+    await srp.capturarEvidencia(cp);
+  });
+
+  test('TC-B2C-101-D-011 · Término presente solo en la descripción muestra el producto (Desktop)', async ({ page, testData }) => {
+    const cp = 'TC-B2C-101-D-011';
+    const termino = declarado(testData, 'TERMINO_SOLO_DESCRIPCION');
+    const sku = declarado(testData, 'SKU_TERMINO_DESCRIPCION');
+
+    // Precondición: el término está en la descripción del SKU y no en su nombre.
+    const srpSku = new SRPPage(page, sku);
+    await page.goto(`/search?q=${encodeURIComponent(sku)}`);
+    await expect(srpSku.shelves.first()).toBeVisible({ timeout: 30000 });
+    await page.locator(`main a[href*="${sku}"]`).first().click();
+    await page.waitForURL(new RegExp(sku), { timeout: 30000 });
+    await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => undefined);
+    const cuerpo = await page.locator('body').innerText();
+    const nombre = cuerpo.match(/PRUEBA QA[^\n]*/)?.[0] ?? '';
+    const ini = cuerpo.search(/Descripci[oó]n/);
+    const descripcion = ini >= 0 ? cuerpo.slice(ini, ini + 400) : '';
+    test.info().annotations.push({ type: 'precondicion', description: `nombre: ${nombre} · descripción: ${descripcion.replace(/\n+/g, ' ').slice(0, 200)}` });
+    exigir(new RegExp(termino, 'i').test(descripcion), `"${termino}" no está en la descripción de ${sku}`);
+    exigir(nombre && !new RegExp(termino, 'i').test(nombre), `"${termino}" está en el nombre de ${sku} o no se leyó el nombre`);
+    await srpSku.capturarEvidencia(cp, 0, `PDP de ${sku} con "${termino}" en la descripcion`);
+
+    const srp = await buscarDesdeElHome(page, 'desktop', cp, termino);
+    await esperarConResultados(srp);
+    const hrefs = await page.locator('main a[href$=".html"]').evaluateAll((as) => as.map((a) => (a as HTMLAnchorElement).pathname));
+    expect(hrefs.some((h) => h.includes(sku)), `${sku} está en la SRP de "${termino}"`).toBe(true);
+    await srp.capturarEvidencia(cp);
+  });
+});

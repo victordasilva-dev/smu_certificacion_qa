@@ -1320,3 +1320,146 @@ test.describe('B2C-87 — SP1 2026-11-25', () => {
     }
   });
 });
+
+// ------------------------------------------------------------------------------------------------
+// SP1 2026-12-14: filas agregadas por la observación del 30-11 (SRP por precio y "Pensados para
+// ti" como invitado). D-029/M-029 no tienen test: {RANKING_MAS_VENDIDOS_SRP_REF} no existe.
+// ------------------------------------------------------------------------------------------------
+test.describe('B2C-87 — Observación 30-11 (corrida 2026-12-14)', () => {
+  /** Los resultados siguen siendo los de la búsqueda: mismo término y misma cantidad declarada. */
+  async function mismaBusqueda(page: Page, listado: ListadoProductos, q: string | null, conteo: number | null): Promise<void> {
+    expect(new URL(page.url()).searchParams.get('q'), 'el término de búsqueda sigue activo').toBe(q);
+    if (conteo !== null) expect(await listado.conteoDeclarado(), 'la cantidad de resultados no cambia').toBe(conteo);
+  }
+
+  function ordenado(precios: number[], sentido: 'asc' | 'desc'): void {
+    expect(precios.length, 'el listado trae productos con precio').toBeGreaterThan(1);
+    expect(precios.some(Number.isNaN), 'todos los precios de venta se pudieron leer').toBe(false);
+    expect(precios, `los precios de venta quedan ${sentido === 'asc' ? 'de menor a mayor' : 'de mayor a menor'}`).toEqual(
+      [...precios].sort((a, b) => (sentido === 'asc' ? a - b : b - a)),
+    );
+  }
+
+  test.describe('Desktop 1440x900', () => {
+    test.use(DESKTOP);
+
+    for (const [cp, criterio, sentido, titulo] of [
+      ['TC-B2C87-D-027', 'Precio más bajo', 'asc', "Ordenamiento por 'Precio mas bajo' en SRP (ascendente)"],
+      ['TC-B2C87-D-028', 'Precio más alto', 'desc', "Ordenamiento por 'Precio mas alto' en SRP (descendente)"],
+    ] as const) {
+      test(`${cp} · ${titulo} (Desktop)`, async ({ page, testData }) => {
+        const skeletons = new PLPCategoriaPage(page);
+        await skeletons.registrarSkeletons();
+        const listado = await abrirPorToken(page, testData, 'SRP_URL');
+        const q = new URL(page.url()).searchParams.get('q');
+        const conteo = await listado.conteoDeclarado();
+        await listado.capturarEvidencia(cp, 1, 'SRP por Recomendado');
+
+        await listado.orden.desplegar();
+        await listado.capturarEvidencia(cp, 2, 'dropdown Ordenar por desplegado');
+        await skeletons.ralentizarRed(1500);
+        await reiniciarSkeletons(page);
+        await listado.orden.elegir(criterio);
+        await esperarListado(page, sentido === 'asc' ? 'price-asc' : 'price-desc');
+        expect(await skeletons.skeletonsRegistrados(), 'se muestra el skeleton de carga al refrescar').toBeGreaterThan(0);
+        await listado.capturarEvidencia(cp, 4, `SRP por ${criterio}`);
+
+        await mismaBusqueda(page, listado, q, conteo);
+        const precios = await listado.precios();
+        const nombres = await listado.secuencia();
+        test.info().annotations.push({ type: 'precios', description: precios.map((p, i) => `${i + 1}. ${nombres[i]}: ${p}`).join(' | ') });
+        ordenado(precios, sentido);
+        await listado.capturarEvidencia(cp);
+      });
+    }
+
+    test("TC-B2C87-D-030 · 'Pensados para ti' con usuario invitado sin historial aplica fallback transparente (Desktop)", async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C87-D-030';
+      const listado = await abrirPorToken(page, testData, 'CATEGORY_N2_URL');
+      const recomendado = (await enlacesDelListado(page)).slice(0, 10);
+      expect(recomendado.length, 'el listado trae productos').toBeGreaterThan(1);
+      await listado.capturarEvidencia(cp, 2, 'PLP N2 por Recomendado');
+
+      await listado.orden.desplegar();
+      await listado.orden.elegir('Pensados para ti');
+      await expect
+        .poll(() => new URL(page.url()).searchParams.get('sort'), { timeout: 20000, message: 'se aplica un orden' })
+        .not.toBeNull();
+      await page.waitForTimeout(3000);
+      const sort = new URL(page.url()).searchParams.get('sort');
+      await listado.capturarEvidencia(cp, 3, `PLP N2 por Pensados para ti (sort=${sort})`);
+
+      await expect(page.getByText(/tuvimos un problema|tuvimos problemas|error plp-|error: nav-/i)).toHaveCount(0);
+      expect(await listado.orden.criterioVigente(), 'el dropdown muestra "Pensados para ti"').toMatch(tolerante('Pensados para ti'));
+      expect.soft((await enlacesDelListado(page)).slice(0, 10), 'los 10 primeros son los de "Recomendado"').toEqual(recomendado);
+      await listado.capturarEvidencia(cp);
+    });
+  });
+
+  test.describe('Mobile 390x844', () => {
+    test.use(MOBILE);
+
+    test('TC-B2C87-M-028 · Verificar que "Precio más alto" en la SRP ordena de forma descendente por precio (Mobile)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C87-M-028';
+      const skeletons = new PLPCategoriaPage(page);
+      await skeletons.registrarSkeletons();
+      const listado = await abrirPorToken(page, testData, 'SRP_URL');
+      const q = new URL(page.url()).searchParams.get('q');
+      const conteo = await listado.conteoDeclarado();
+      await listado.capturarEvidencia(cp, 2, 'SRP por Recomendado');
+
+      const panel = await listado.abrirPanelDeFiltros();
+      // En la SRP Mobile el listado se refresca al tocar la opción (antes de confirmar): el
+      // skeleton se mide desde ese toque.
+      await skeletons.ralentizarRed(1500);
+      await reiniciarSkeletons(page);
+      await panel.elegirOrden(tolerante('Precio más alto'));
+      await expect.poll(() => panel.ordenesMarcados(), { timeout: 30000, message: '"Precio más alto" queda marcado' }).toEqual(['Precio más alto']);
+      await listado.capturarEvidencia(cp, 6, 'Precio mas alto marcado', { elemento: panel.root.first() });
+      await panel.aplicar();
+      await esperarListado(page, 'price-desc');
+      expect(await panel.estaAbierto(), 'el modal se cierra').toBe(false);
+      expect(await skeletons.skeletonsRegistrados(), 'se muestra el skeleton de carga al refrescar').toBeGreaterThan(0);
+      await listado.capturarEvidencia(cp, 8, 'SRP por Precio mas alto');
+
+      await mismaBusqueda(page, listado, q, conteo);
+      ordenado(await listado.precios(), 'desc');
+      await listado.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C87-M-030 · Verificar que "Pensados para ti" con usuario invitado sin historial ordena como "Recomendado" (Mobile)', async ({
+      page,
+      testData,
+    }) => {
+      const cp = 'TC-B2C87-M-030';
+      const listado = await abrirPorToken(page, testData, 'CATEGORY_N2_URL');
+      const recomendado = (await enlacesDelListado(page)).slice(0, 10);
+      expect(recomendado.length, 'el listado trae productos').toBeGreaterThan(1);
+      await listado.capturarEvidencia(cp, 3, 'PLP N2 por Recomendado');
+
+      const panel = await listado.abrirPanelDeFiltros();
+      await panel.elegirOrden(tolerante('Pensados para ti'));
+      await panel.aplicar();
+      await expect
+        .poll(() => new URL(page.url()).searchParams.get('sort'), { timeout: 20000, message: 'se aplica un orden' })
+        .not.toBeNull();
+      await page.waitForTimeout(3000);
+      const sort = new URL(page.url()).searchParams.get('sort');
+      await listado.capturarEvidencia(cp, 7, `PLP N2 por Pensados para ti (sort=${sort})`);
+
+      await expect(page.getByText(/tuvimos un problema|tuvimos problemas|error plp-|error: nav-/i)).toHaveCount(0);
+      const reabierto = await listado.abrirPanelDeFiltros();
+      expect(await reabierto.ordenesMarcados(), '"Pensados para ti" sigue marcado').toEqual(['Pensados para ti']);
+      await listado.capturarEvidencia(cp, 8, 'modal con Pensados para ti marcado', { elemento: reabierto.root.first() });
+      await reabierto.cerrarConLaX();
+      expect.soft((await enlacesDelListado(page)).slice(0, 10), 'los 10 primeros son los de "Recomendado"').toEqual(recomendado);
+      await listado.capturarEvidencia(cp);
+    });
+  });
+});

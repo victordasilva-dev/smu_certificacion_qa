@@ -1,6 +1,6 @@
 {
   "flow": "home-collage-banners",
-  "last_updated": "2026-09-14T22:10:00Z",
+  "last_updated": "2026-12-14",
   "version": 1,
   "description": "Collage de Banners del Home/Landing: bloque ESTÁTICO (no slider) de banners clickables, con variantes T1 (banner único a ancho completo), T2 (2 lado a lado), T4 (1 grande + 2 medianos) y T5 (4 banners). Es el objeto de la HU B2C-83. En DEV hay dos instancias: una T1 y una T6, variante que esta HU no cubre.",
   "source": {
@@ -60,7 +60,15 @@
     "D-010 TIENE ADEMÁS UN SEGUNDO IMPEDIMENTO: pide el componente con un color de fondo distinto de blanco para poder ver que el fondo llega de borde a borde, y las dos instancias lo tienen transparente (`rgba(0,0,0,0)`). Sin color no hay nada que mirar, por mucho que la caja mida 1440.",
     "OJO CON MEDIR `cargada` SIN HABER HECHO SCROLL: las imágenes del collage son lazy y, medidas desde el Home recién cargado, los banners b2..b5 daban `complete && naturalWidth>0` en false sin estar rotas. Hay que llevar el componente al viewport y esperar antes de leer el estado de carga, o se reporta un falso positivo de imagen caída.",
     "EL MÓDULO BOMBA YA EXISTE EN DEV, y esto invalida lo que dejó escrito [[home-modulo-bomba]] el 2026-09-14: el componente `hp-bomba-hw` está publicado en el Home, con su logo de 900x110, su cuenta regresiva viva ('89 días : 07 horas : …') y su carrusel de productos con botón Agregar, y sin imagen de fondo, o sea la variante con logo. La suite B2C-83 no lo toca, pero B2C-78 se cerró con sus 20 TC web en Bloqueado por 'componente no configurado' y esa causa ya no se sostiene: conviene volver a correrla.",
-    "CORRIDA 2026-09-14 (B2C-83): 4 ejecutables (D-001, M-001, D-005, D-009), 14 Bloqueado y 6 Fuera de alcance sobre 24 TC."
+    "CORRIDA 2026-09-14 (B2C-83): 4 ejecutables (D-001, M-001, D-005, D-009), 14 Bloqueado y 6 Fuera de alcance sobre 24 TC.",
+    "2026-12-14 (B2C-83): DEV solo tiene collages T1 y T6 en el Home. Para T2/T4/T5 se arman Collage de Banners en la página de prueba pages/qa-bomba-v3 (publicarla, y al terminar borrar los componentes propios, despublicarla e invalidar caché de BM + CDN de MRT). La página tiene un collage T5 ajeno ('QA Collage', 4 banners 'QA83 banner 1-4'): no tocarlo.",
+    "Atributos del CoB en PD (locale es_CL): Variante* (solo T1/T2/T4/T5/T6, obligatorio), Fondo del layout, Título (máx 30), Posición del título (left/center), Texto (máx 70), Enlace 'Mostrar todo' (link builder), Altura (T2: max/min; por defecto max), Orientación (T4: left/right; por defecto 1 = principal izquierda/arriba), Ancho (T1), tracking (promotion_id…). Región Banners: hasta 5 Banner Item.",
+    "Banner Item: imagen Desktop/Mobile (picker o 'URL de la imagen'), Alt, Título, Color banda, Link destino (link builder sin opción de target: todos _self). Sin imagen Mobile cae a la Desktop.",
+    "En T4 el banner principal es el 1.º Banner Item; con solo 2 items el componente NO se renderiza (bug B2C-1722). T2/T4 con menos banners de los esperados no se renderizan.",
+    "Mobile 390px: T2 muestra 2 banners lado a lado ≈164-171x350 (bug B2C-1721 vs CA4 'apilados'); T4 principal 358x250 arriba + 2 medianos abajo; T5 fila con scroll horizontal 173x250.",
+    "Anchos fluidos con la grilla de 1280: T5 304-308 px (alto 420), T2 625-632 (alto 320), T4 principal ≈638 (alto 420). Usar tolerancia ±10 px en ancho, alto exacto.",
+    "En un collage T2 el enlace 'Mostrar todo' con URL externa (https://www.smu.cl/) no se mostró aunque seeAllUrl venía publicado; en T5 sí. Probar D-019 en T5.",
+    "Data: tokens {PAGINA_COLLAGE}, {TITULO_COLLAGE}, {URL_MOSTRAR_TODO_INTERNA}, {URL_MOSTRAR_TODO_EXTERNA} registrados en el Excel de data (filas 363-366)."
   ],
   "page_objects": {
     "exists": true,
@@ -71,5 +79,11 @@
       "tests/pages/CarruselBanners.ts (el carrusel de banners, que se le parece pero monta Swiper; ver [[home-carrusel-banners]])"
     ]
   },
-  "history": []
+  "history": [
+    {
+      "date": "2026-12-14",
+      "suite": "B2C-83",
+      "note": "22 TC SP1: 18 Aprobado, 2 Rechazado (B2C-1721, B2C-1722), 2 Bloqueado (D-008 variante inválida no configurable, D-014 sin target)."
+    }
+  ]
 }

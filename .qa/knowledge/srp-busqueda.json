@@ -1,6 +1,6 @@
 {
   "flow": "srp-busqueda",
-  "last_updated": "2026-12-13T00:00:00Z",
+  "last_updated": "2026-12-14",
   "version": 3,
   "description": "Search Results Page (SRP) del storefront: acceso desde el buscador, titulo con el termino, contador, chips de categoria, grilla de shelves, barra de filtros y orden, estados de carga (skeleton), sin resultados (SRP-014) y error (SRP-012). Es el objeto de la HU B2C-18.",
   "source": {
@@ -184,7 +184,8 @@
     "B2C-18 (2026-12-13): en DEV 'pan molde' = 103 productos (3 páginas en Desktop; última con 3). Al pasar a la última página la flecha 'Página siguiente' desaparece del nav (no queda aria-disabled) y la página queda con aria-current='page'.",
     "B2C-18 (2026-12-13): Mobile (WebKit 390x844) scroll infinito 50 → 100 → 103 con pedidos product-search offset=50 y offset=100; al final no hay más pedidos ni nav de paginación.",
     "B2C-18 (2026-12-13): términos con ≤50 resultados en DEV: 'yogurt' 37, 'queso' 19, 'cafe' 11 ({SEARCH_TERM_HASTA_50_SKUS}='yogurt'). 'quinoa' no tiene resultados.",
-    "Para detectar repetidos entre páginas o bloques usar SRPPage.idsDeProductos() (href), no los nombres: dos SKU pueden compartir nombre."
+    "Para detectar repetidos entre páginas o bloques usar SRPPage.idsDeProductos() (href), no los nombres: dos SKU pueden compartir nombre.",
+    "2026-12-14 (B2C-101 D-010/D-011): los productos reales de DEV no tienen descripción en la PDP; los productos QA sí. 'yogh' devuelve 37 yoghurts (fragmento válido); 'chocol' mezcla choclos por tolerancia a typos. Palabras que solo están en la descripción ('catalogo' en QA-B2C62-OFERTA, 'vigentes' en QA-B2C31-3PRECIOS) dan 'Sin resultados' aunque el producto esté indexado: la descripción no es buscable (bug B2C-1724)."
   ],
   "page_objects": {
     "exists": true,

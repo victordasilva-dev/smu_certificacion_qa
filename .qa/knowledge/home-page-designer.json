@@ -1,6 +1,6 @@
 {
  "flow": "home-page-designer",
- "last_updated": "2026-11-17T14:30:00Z",
+ "last_updated": "2026-12-14",
  "version": 8,
  "source": {
   "suite": "B2C-29",
@@ -137,7 +137,37 @@
   "No hay contenedores con clase o data-attribute que delimiten cada componente del Home: main tiene un unico hijo y todo el contenido cuelga de el. Contar componentes obliga a ir por los encabezados visibles, y hay encabezados duplicados en el DOM (la variante del form-factor contrario queda con altura 0), asi que el filtro por altura no es opcional.",
   "DISCREPANCIA EN LA PLANILLA (TC-B2C29-D-003): la descripcion dice que los cambios publicados 'requieren refrescar el navegador' y el resultado esperado dice justo lo contrario, 'sin necesidad de refrescar manualmente'. La fila se contradice y hay que aclararla antes de poder certificarla.",
   "LECCION DE LA CORRIDA: correr otra suite borra test-results/, y con el la carpeta de evidencias de la corrida anterior. El Word se genera antes de lanzar cualquier otra suite, o hay que volver a ejecutar para regenerar las capturas.",
-  "CORRIDA 2026-10-09: D-010 Aprobado (10.101.010-4 sin frecuentes). D-004/M-005 siguen Bloqueado Data: 'Componente_Error' no esta en la config del Home. M-008: {COMPONENTE_SEGMENTADO} paso a 'Bienvenida_Diamante' y tampoco aparece en la config, ni como invitado ni con 10.101.010-4 (header 'Ver mi suscripcion'). D-005/D-006/M-006/M-007: fechas 2026-09-01 (pasada) y 2026-12-12 (futura)."
+  "CORRIDA 2026-10-09: D-010 Aprobado (10.101.010-4 sin frecuentes). D-004/M-005 siguen Bloqueado Data: 'Componente_Error' no esta en la config del Home. M-008: {COMPONENTE_SEGMENTADO} paso a 'Bienvenida_Diamante' y tampoco aparece en la config, ni como invitado ni con 10.101.010-4 (header 'Ver mi suscripcion'). D-005/D-006/M-006/M-007: fechas 2026-09-01 (pasada) y 2026-12-12 (futura).",
+  "2026-12-14: link builder de PD — tras 'Create'/'Edit' se abre un popup con pestañas (External…); el input de URL no se ubica fiable por DOM: click en (989/1003, centroY del botón 'Create Link' − 341), Ctrl+A, escribir, 'Create Link', luego Apply y esperar el toast 'successfully saved'.",
+  "Seleccionar un componente en el árbol: page.locator('[role=treeitem]').filter({hasText:/^Collage de Banners/}).nth(i) y click en su boundingBox (x+120,y+12); getByRole('treeitem',{name}) no matchea el nombre accesible.",
+  "Borrar componente: hover en el treeitem → botón 'Remove <nombre>' visible → confirmar. Identificar los propios por promotion_id (qa-cob-N) antes de borrar.",
+  "Agregar: 'Add component to Main Content' / 'Add component to Banners' (exact, .last()); en el diálogo Insert: pestaña Components, buscar, primer resultado, Apply. Campos por label[for] con startsWith (las etiquetas tienen guiones largos).",
+  "La sesión de BM vence en ~30-60 min de inactividad: pide re-autenticar y Salesforce Authenticator. Si la re-autenticación vuelve al login con ErrorCode=2300, limpiar cookies y hacer login completo.",
+  "2026-12-14 (B2C-191): Popular Categories Layout (Insert > Components, buscar 'Popular'). Atributos: Heading, Subtítulo, Heading Alignment (left/center/right), Tamaño de imagen (px), Modo mobile (carousel/grid), Número de slides (Mobile 1-3, Tablet/Desktop 1,2,3,4,6), Mostrar controles/indicadores por form-factor, y tracking promotion_id/promotion_name/creative_name/creative_slot/location_id. Región hija: 'categories' (botón 'Add component to categories').",
+  "2026-12-14 (B2C-191): Round Category Tile with Caption: * Category (picker 'Select Categories': buscar, '+' a la derecha de la fila (x≈1332) y Save), Custom Display Name, Image (picker 'Select Image': cambiar Locale a 'default' para ver images/categories/*.png; en es-CL solo hay 'recetas'), image size, offset.",
+  "2026-12-14 (B2C-191): El tamaño renderizado de la imagen lo define el 'image size' del tile (120 -> 120x120 y ?sw=120). El 'Tamaño de imagen (px)' del layout no lo cambia. Sin image size la imagen sale de 150 px en Desktop y 109 px en Mobile 390.",
+  "2026-12-14 (B2C-191): En Mobile, Modo mobile = grid sin 'Número de slides (Mobile)' muestra 3 columnas; con 2 muestra 2 columnas (bug B2C-1729 contra el CA2 '2xN'). Modo carousel: una fila con scroll nativo, 3 tiles visibles a 390 px, sin flechas.",
+  "2026-12-14 (B2C-191): Para borrar un layout completo usar el botón 'Remove Popular Categories Layout' (aparece al hacer hover sobre su treeitem); el primer botón 'Remove' dentro del treeitem es el de un tile hijo. Despublicar: botón 'Unpublish' + confirmar 'Unpublish'.",
+  {
+   "fecha": "2026-12-14",
+   "fuente": "B2C-79 BM",
+   "texto": "Carrusel Banner (CB) = smu.carouselBanner (Insert › buscar 'Banner'). Variantes t1_full|t2_compact|t4|t7 (obligatoria). Banner Item = smu.bannerItem con 'URL de la imagen (Desktop/Mobile)' como texto y 'Link destino' por link builder (Create › External › Create Link). Al agregar Banner Item, elegir el botón 'Add component to Banners' cuya fila coincide con la región (hay varias regiones 'Banners' en qa-bomba-v3; .first() cae en la del CB existente)."
+  },
+  {
+   "fecha": "2026-12-14",
+   "fuente": "B2C-79 BM-022",
+   "texto": "PD guarda y publica el CB con 0 o 1 banner sin validar (bug B2C-1731); sin variante Apply queda deshabilitado sin mensaje. CB sin banners se renderiza con alto 0."
+  },
+  {
+   "fecha": "2026-12-14",
+   "fuente": "B2C-79 BM-023",
+   "texto": "Settings › Schedule and Targeting: Add to Campaign (hereda horario y grupo de la campaña) / Add to Promotion / Custom Targeting (Customer Group, Locales, Display From/To) / None son excluyentes. Fechas en el picker por coordenada; Display From queda a las 12:00 pm. Con targeting por grupo, el SSR (guest) no trae el componente; aparece cuando el cliente vuelve a pedir la página con su token (verificar DOM tras ~15 s, no mobify-data)."
+  },
+  {
+   "fecha": "2026-12-14",
+   "fuente": "B2C-79 BM-024",
+   "texto": "Tracking del CB: promotion_id/promotion_name/creative_name/creative_slot/location_id llegan a window.dataLayer en view_promotion y select_promotion (ecommerce.*). Los eventos se empujan repetidos (5 view / 6 select). Para leerlos tras navegar: envolver dataLayer.push en addInitScript y guardarlos en localStorage."
+  }
  ],
  "history": [
   {
