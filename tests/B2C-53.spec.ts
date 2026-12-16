@@ -12,6 +12,8 @@ import { CarroPage } from './pages/CarroPage';
 import { MiniCarro } from './pages/MiniCarro';
 import { MetodoEntregaModal } from './pages/MetodoEntregaModal';
 import { HomeSkeletonCarga } from './pages/HomeSkeletonCarga';
+import { pasoBM } from './support/pasoBM';
+import { sesionDe, fijarRetiro, armarCarro, esperarStockEnPDP, dejarNoDisponible, abrirCarroCerrandoModal } from './support/restock';
 
 /**
  * B2C-53 — Minicarro del header (solo Desktop).
@@ -19,8 +21,7 @@ import { HomeSkeletonCarga } from './pages/HomeSkeletonCarga';
  * Los casos de invitado con productos ahora declaran {DIRECCION_DESPACHO_003}: la dirección se fija una
  * vez (caso 000), se guarda la sesión del invitado y cada caso arma su carro con ella.
  * D-022, 024, 028 y 030 se agregaron con la data del 2026-10-21 (tokens que antes estaban en TBD). D-016 y D-018 están en «No aplica».
- * D-004, D-029 y D-020 solo comprueban su precondición ({SKU_NO_DISPONIBLE} «Pronto disponible» y
- * {SKU_UNIPAY_001} sin precio Unipay).
+ * 2026-12-15: D-004, D-029, D-030 y D-020 se corren logueados con data preparada en BM (describe «Logueado con data de BM»).
  */
 
 const SESION = path.resolve('.qa/auth/b190-user.json');
@@ -196,31 +197,133 @@ test.describe('B2C-53 — Minicarro', () => {
     await expect(mc.cantidadDe(nombre), 'la cantidad permanece en el límite').toHaveText(`${limite} un.`);
   });
 
-  test('TC-B2C53-D-030 · El total del minicarro no incluye el precio de los productos no disponibles [Logueado] (Desktop)', { tag: '@otp' }, async ({ page, testData }) => {
-    const cp = 'TC-B2C53-D-030';
-    const precio = Number(declarado(testData, 'PRECIO_SKU_VALID_001'));
-    await iniciarSesion(page, testData);
-    await (await new CarroPage(page).goto()).vaciar();
-    await (await new PDPPage(page).abrir(declarado(testData, 'SKU_VALID_001'))).fijarCantidad(1);
-    const pdpNd = await new PDPPage(page).abrir(declarado(testData, 'SKU_NO_DISPONIBLE'));
-    await page.waitForTimeout(2500);
-    const pronto = await page.getByText(/^pronto disponible$/i).locator('visible=true').first().isVisible().catch(() => false);
-    if (pronto || !(await pdpNd.agregarVisible.isVisible().catch(() => false))) {
-      await pdpNd.capturarEvidencia(cp);
-      throw new Error('PRECONDICION_NO_DISPONIBLE: {SKU_NO_DISPONIBLE} figura «Pronto disponible» sin «Agregar»: no se puede dejar en el carro');
+  // --- Logueado con data preparada en BM (2026-12-15) ------------------------------------------
+  // D-004/029/030: {SKU_NO_DISPONIBLE} (QA-B2C35-01) se deja no disponible con la técnica de B2C-47:
+  // retiro en {TIENDA_SIN_STOCK}, registro creado en {INVENTORY_LIST_TIENDA_RESTOCK} con 50, al carro, y a 0.
+  // Los tres casos comparten la misma página y la precondición se arma una sola vez (corren en serie).
+  // D-020: el precio Unipay de {SKU_UNIPAY_001} se carga en BM antes de la corrida (fuera del spec) y se vacía al final;
+  // el valor cargado llega por QA_UNIPAY_PRECIO.
+  test.describe('Logueado con data de BM', () => {
+    test.describe.configure({ mode: 'default', timeout: 900000 });
+    let ctx: BrowserContext;
+    let page: Page;
+    let listo: { valido: string; nd: string } | null = null;
+    const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    test.beforeAll(async ({ browser }) => {
+      ctx = await browser.newContext({ ...DESKTOP, baseURL: baseUrl(loadTestData()) });
+      page = await ctx.newPage();
+      page.setDefaultTimeout(20000);
+    });
+    test.afterAll(async () => {
+      if (listo) await pasoBM({ lista: declarado(loadTestData(), 'INVENTORY_LIST_TIENDA_RESTOCK'), sku: declarado(loadTestData(), 'SKU_NO_DISPONIBLE'), accion: 'borrar' }).catch(() => {});
+      await ctx?.close();
+    });
+
+    async function prepararNoDisponible(cp: string): Promise<{ valido: string; nd: string }> {
+      if (listo) return listo;
+      const td = loadTestData();
+      const valido = declarado(td, 'SKU_VALID_001');
+      const nd = declarado(td, 'SKU_NO_DISPONIBLE');
+      await sesionDe(page, td, 'USER_AUTH_001', '.qa/auth/b46-user.json');
+      await fijarRetiro(page, td, 'TIENDA_SIN_STOCK', 'USER_AUTH_001');
+      await pasoBM({ lista: declarado(td, 'INVENTORY_LIST_TIENDA_RESTOCK'), sku: nd, accion: 'crear:50' });
+      await esperarStockEnPDP(page, nd, false);
+      const nombres = await armarCarro(page, [{ sku: valido }, { sku: nd }]);
+      await dejarNoDisponible(page, td, cp, nd, nombres[nd], 1);
+      listo = { valido: nombres[valido], nd: nombres[nd] };
+      return listo;
     }
-    await pdpNd.fijarCantidad(1);
-    const home = await new PaginaHabilitada(page).goto();
-    await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
-    const mc = new MiniCarro(page);
-    await mc.abrir();
-    test.info().annotations.push({ type: 'texto del minicarro', description: (await mc.root.innerText()).replace(/\s+/g, ' ') });
-    await home.capturarEvidencia(cp, 5, 'minicarro con un producto no disponible', { elemento: mc.root });
-    if (!(await mc.root.getByText(/no disponible/i).count())) {
-      throw new Error('PRECONDICION_NO_DISPONIBLE: {SKU_NO_DISPONIBLE} queda disponible en la tienda del carro: el minicarro no lo muestra como no disponible');
+
+    async function abrirMinicarro(cp: string, paso: number, etiqueta: string): Promise<MiniCarro> {
+      const home = await new PaginaHabilitada(page).goto();
+      await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+      const mc = new MiniCarro(page);
+      await mc.abrir();
+      await page.waitForTimeout(2500);
+      test.info().annotations.push({ type: 'texto del minicarro', description: (await mc.root.innerText()).replace(/\s+/g, ' ') });
+      await home.capturarEvidencia(cp, paso, etiqueta, { elemento: mc.root });
+      return mc;
     }
-    const total = Number((await mc.root.getByText(/^total$/i).first().locator('xpath=following-sibling::*[1]').innerText()).replace(/\D/g, ''));
-    expect(total, `total = {PRECIO_SKU_VALID_001} × 1 (${precio})`).toBe(precio);
+
+    async function totalMinicarro(mc: MiniCarro): Promise<number> {
+      const etiqueta = mc.root.getByText(/^total$/i).first();
+      if (await etiqueta.isVisible().catch(() => false)) {
+        return Number((await etiqueta.locator('xpath=following-sibling::*[1]').innerText()).replace(/\D/g, ''));
+      }
+      return mc.subtotalMonto();
+    }
+
+    /** Bloque más interno del minicarro que contiene `nombre`. */
+    const bloque = (mc: MiniCarro, nombre: string) => mc.root.locator('div').filter({ hasText: nombre }).last();
+
+    test('TC-B2C53-D-004 · Los productos no disponibles se muestran debajo como referencia visual [Logueado] (Desktop)', async () => {
+      const cp = 'TC-B2C53-D-004';
+      const { valido, nd } = await prepararNoDisponible(cp);
+      const mc = await abrirMinicarro(cp, 2, 'minicarro con un producto no disponible');
+      const titulo = mc.root.getByText(/no disponible/i).first();
+      await expect(titulo, 'sección de no disponibles en el minicarro').toBeVisible();
+      await expect(bloque(mc, nd), `${nd} en el minicarro`).toBeVisible();
+      const yDisp = (await bloque(mc, valido).boundingBox())!.y;
+      const yTit = (await titulo.boundingBox())!.y;
+      const yNd = (await bloque(mc, nd).boundingBox())!.y;
+      test.info().annotations.push({ type: 'posiciones', description: `disponible y=${Math.round(yDisp)}, título no disponibles y=${Math.round(yTit)}, no disponible y=${Math.round(yNd)}` });
+      expect(yTit, 'la sección de no disponibles va debajo de los disponibles').toBeGreaterThan(yDisp);
+      expect(yNd, 'el no disponible va en esa sección, debajo de su título').toBeGreaterThan(yTit);
+      await expect(mc.root.getByRole('button', { name: new RegExp(`^(sumar|restar|agregar) ${esc(nd)}$`, 'i') }), 'sin acciones de gestión sobre el no disponible').toHaveCount(0);
+    });
+
+    test('TC-B2C53-D-029 · Un producto no disponible se muestra sin controles +/− en el minicarro [Logueado] (Desktop)', async () => {
+      const cp = 'TC-B2C53-D-029';
+      const { valido, nd } = await prepararNoDisponible(cp);
+      const mc = await abrirMinicarro(cp, 2, 'controles del producto no disponible');
+      await expect(mc.root.getByRole('button', { name: new RegExp(`^sumar ${esc(valido)}$`, 'i') }), 'el disponible sí tiene +').toBeVisible();
+      await expect(mc.root.getByRole('button', { name: new RegExp(`^(sumar|restar) ${esc(nd)}$`, 'i') }), 'el no disponible no tiene +/−').toHaveCount(0);
+      await expect(bloque(mc, nd).getByRole('button', { name: /agregar|sumar|restar/i }), 'sin controles ni acciones de compra en su bloque').toHaveCount(0);
+      const yDisp = (await bloque(mc, valido).boundingBox())!.y;
+      const yNd = (await bloque(mc, nd).boundingBox())!.y;
+      expect(yNd, 'aparece debajo de los disponibles').toBeGreaterThan(yDisp);
+    });
+
+    test('TC-B2C53-D-030 · El total del minicarro no incluye el precio de los productos no disponibles [Logueado] (Desktop)', async () => {
+      const cp = 'TC-B2C53-D-030';
+      const precio = Number(declarado(loadTestData(), 'PRECIO_SKU_VALID_001'));
+      await prepararNoDisponible(cp);
+      const mc = await abrirMinicarro(cp, 2, 'total del minicarro con un producto no disponible');
+      const total = await totalMinicarro(mc);
+      test.info().annotations.push({ type: 'total del minicarro', description: `$${total} (esperado $${precio})` });
+      expect(total, `total = {PRECIO_SKU_VALID_001} × 1 (${precio})`).toBe(precio);
+    });
+
+    test('TC-B2C53-D-020 · Con Unipay activo el total del minicarro refleja el descuento Unipay [Logueado] (Desktop)', async () => {
+      const cp = 'TC-B2C53-D-020';
+      const td = loadTestData();
+      const sku = declarado(td, 'SKU_UNIPAY_001');
+      const unipay = Number(process.env.QA_UNIPAY_PRECIO ?? 0);
+      if (!unipay) throw new Error('PRECONDICION_NO_DISPONIBLE: falta QA_UNIPAY_PRECIO (precio Unipay cargado en BM para {SKU_UNIPAY_001})');
+      await sesionDe(page, td, 'COMPRADOR_UNIPAY_USER', '.qa/auth/b46-user.json');
+      const pdp = await new PDPPage(page).abrir(sku);
+      const nombre = (await pdp.nombreDelProducto.innerText()).trim();
+      const precios = (await pdp.datosDelProducto()).precios.map((p) => Number(String(p).replace(/\D/g, ''))).filter(Boolean);
+      test.info().annotations.push({ type: 'precios en la PDP', description: precios.join(' · ') });
+      await pdp.capturarEvidencia(cp, 1, 'ficha con precio Unipay');
+      // «Unipay $4.250» va en su propia hoja de texto y datosDelProducto() no lo cuenta entre los precios.
+      const conPunto = unipay.toLocaleString('es-CL');
+      const hoja = page.getByText(new RegExp(`^\\s*unipay\\s*\\$\\s*${conPunto.replace('.', '\\.')}\\s*$`, 'i')).locator('visible=true').first();
+      if (!(await hoja.isVisible().catch(() => false))) throw new Error(`PRECONDICION_NO_DISPONIBLE: la PDP de {SKU_UNIPAY_001} no muestra «Unipay $${conPunto}» (${precios.join(', ')})`);
+      const normal = Math.max(...precios);
+      const carro = await abrirCarroCerrandoModal(page, 'para dejar solo {SKU_UNIPAY_001}');
+      if (!(await carro.carroVacio.isVisible().catch(() => false))) await carro.vaciar();
+      await (await new PDPPage(page).abrir(sku)).fijarCantidad(1);
+      const mc = await abrirMinicarro(cp, 2, 'minicarro con el producto Unipay');
+      // El pie muestra «Subtotal» (precio normal) y debajo «Subtotal con Unipay» (con el descuento).
+      const total = await totalMinicarro(mc);
+      const lineaUnipay = mc.root.getByText(/^subtotal con unipay$/i).first();
+      await expect(lineaUnipay, 'el total muestra la línea «Subtotal con Unipay»').toBeVisible();
+      const conUnipay = Number((await lineaUnipay.locator('xpath=following-sibling::*[1]').innerText()).replace(/\D/g, ''));
+      test.info().annotations.push({ type: 'total del minicarro', description: `${nombre}: subtotal $${total}; subtotal con Unipay $${conUnipay}; normal $${normal}; Unipay $${unipay}` });
+      expect(conUnipay, `el total con Unipay refleja el precio Unipay (${unipay}) y no el normal (${normal})`).toBe(unipay);
+    });
   });
 
   // --- Invitado con dirección -------------------------------------------------------------------
@@ -441,26 +544,6 @@ test.describe('B2C-53 — Minicarro', () => {
         await home.capturarEvidencia(cp);
       });
     }
-
-    for (const [n, k, que] of [['004', 'SKU_NO_DISPONIBLE', 'Los productos no disponibles se muestran debajo como referencia visual'], ['029', 'SKU_NO_DISPONIBLE', 'Un producto no disponible se muestra sin controles +/− en el minicarro']] as const) {
-      test(`TC-B2C53-D-${n} · ${que} [Logueado] (Desktop)`, async () => {
-        const cp = `TC-B2C53-D-${n}`;
-        const pdp = await new PDPPage(page).abrir(declarado(loadTestData(), k));
-        await page.waitForTimeout(2500);
-        const pronto = await page.getByText(/^pronto disponible$/i).locator('visible=true').first().isVisible().catch(() => false);
-        await pdp.capturarEvidencia(cp);
-        if (pronto || !(await pdp.agregarVisible.isVisible().catch(() => false))) throw BD(`{${k}} figura «Pronto disponible» sin «Agregar» con el despacho activo: no se puede dejar en el carro para que aparezca como no disponible`);
-      });
-    }
-
-    test('TC-B2C53-D-020 · Con Unipay activo el total del minicarro refleja el descuento Unipay [Logueado] (Desktop)', async () => {
-      const cp = 'TC-B2C53-D-020';
-      const pdp = await new PDPPage(page).abrir(declarado(loadTestData(), 'SKU_UNIPAY_001'));
-      await page.waitForTimeout(2500);
-      const precios = new Set((await pdp.datosDelProducto()).precios);
-      await pdp.capturarEvidencia(cp);
-      if (precios.size < 2) throw BD(`{SKU_UNIPAY_001} no tiene precio Unipay vigente: su ficha trae solo la etiqueta «Promoción % Unipay» y un único precio (${[...precios].join(', ')})`);
-    });
 
     test('TC-B2C53-D-022 · Un error al vaciar cierra el modal, mantiene los productos y muestra CRT-076 [Guest] (Desktop)', async () => {
       const cp = 'TC-B2C53-D-022';

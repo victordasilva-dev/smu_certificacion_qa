@@ -393,6 +393,37 @@ export class MetodoEntregaModal {
   }
 
   /**
+   * Con sesión: agrega una dirección por Google (`busqueda` + `texto`) o por el formulario manual, y en
+   * "Detalles de la dirección" (B2C-99) completa el depto y el nombre "Otro" antes de "Agregar dirección".
+   * Después el sitio abre "Algunos productos podrían agotarse" y el OTP (los resuelve el spec).
+   */
+  async agregarConDetalles(o: { busqueda?: string; texto?: RegExp; manual?: { calle: string; numero: string; comuna: string }; depto?: string; alias?: string; icono?: string }): Promise<void> {
+    if (o.manual) {
+      await this.tocarAgregar();
+      await this.completarFormularioManual(o.manual.calle, o.manual.numero, o.manual.comuna);
+      await this.botonContinuarManual.click();
+    } else {
+      await this.elegirSugerencia(o.busqueda!, o.texto!);
+      await this.continuarADetalles();
+    }
+    const det = this.confirmacionPin;
+    const agregar = det.getByRole('button', { name: /^agregar direcci[óo]n$/i });
+    await agregar.waitFor({ state: 'visible', timeout: 30000 });
+    // Placeholders reales (2026-12-15): «Ej. Dpto 910» y «Ej. Mamá, Pololo, trabajo». Con el ícono «Otro»
+    // (pin) elegido, «Agregar dirección» queda deshabilitado hasta escribir el nombre.
+    if (o.depto) await det.getByPlaceholder(/ej[.:]\s*dpto 910/i).fill(o.depto);
+    if (o.alias) await det.getByPlaceholder(/ej[.:]\s*mam/i).fill(o.alias);
+    // Ojo: el Store Locator muestra el NOMBRE de la dirección si tiene uno; para medir la calle se elige un ícono (sin nombre).
+    if (o.icono) {
+      const radio = det.getByRole('radio', { name: new RegExp(o.icono, 'i') }).first();
+      if (await radio.count()) await radio.click({ force: true });
+      else await det.getByRole('button', { name: new RegExp(o.icono, 'i') }).first().click();
+    }
+    await expect(agregar, '«Agregar dirección» habilitado').toBeEnabled({ timeout: 10000 });
+    await agregar.click();
+  }
+
+  /**
    * Pestaña Retiro en tienda: busca la tienda sin la marca (el buscador no encuentra el nombre completo) y la confirma.
    * La lista muestra el nombre con o sin "Unimarc" según el día (sin la marca desde el 2026-11-10).
    */

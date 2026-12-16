@@ -16,11 +16,13 @@ import { MetodoEntregaModal } from './pages/MetodoEntregaModal';
 /**
  * B2C-45 — Instrucciones al picker en un ítem del carro.
  *
- * Quedan sin `test()`: D/M-012 a 014 ({COMENTARIO_API_ENDPOINT} en TBD).
+ * D/M-012 a 014 provocan el error del servicio bloqueando en el navegador {COMENTARIO_API_ENDPOINT}
+ * (los ítems del carro): solo el PATCH que lleva `c_instructions`, que es el que guarda, edita o borra
+ * la instrucción; el resto del carro sigue funcionando.
  *
- * D/M-004: su precondición dice que {TEXTO_INSTRUCCION_001} tiene 30 caracteres o menos y el valor
- * cargado tiene 36: se ejecutan los pasos y, como la nota se muestra truncada (regla de D/M-005), el
- * caso se da por no ejecutable con esa data. D/M-006 (invitado) ya declara {DIRECCION_DESPACHO_003}.
+ * D/M-004: su precondición pide que {TEXTO_INSTRUCCION_001} tenga 30 caracteres o menos; si el valor
+ * cargado es más largo, el caso se da por no ejecutable con esa data (la nota se muestra truncada).
+ * D/M-006 (invitado) ya declara {DIRECCION_DESPACHO_003}.
  *
  * El CTA del modal nuevo se llama "Agregar comentario" (la planilla dice "Agregar").
  */
@@ -79,13 +81,37 @@ function notaTruncada(texto: string): RegExp {
   return new RegExp(`^Nota:\\s*${esc(texto.slice(0, 30).trim())}\\s*…`);
 }
 
+/** Como la muestra el shelf: completa hasta 30 caracteres, truncada con «…» si es más larga. */
+function notaEsperada(texto: string): string | RegExp {
+  return texto.length <= 30 ? `Nota: ${texto}` : notaTruncada(texto);
+}
+
+/**
+ * Hace fallar en el navegador el guardado de la instrucción: aborta el PATCH a {COMENTARIO_API_ENDPOINT}
+ * que lleva `c_instructions` (agregar, editar o borrar). El patrón del Excel usa `*` como comodín.
+ */
+async function bloquearComentario(page: Page, testData: LoadedTestData, bloqueados: string[]): Promise<void> {
+  const patron = declarado(testData, 'COMENTARIO_API_ENDPOINT');
+  const esc = (s: string) => s.replace(/[.+?^${}()|[\]\\/]/g, '\\$&');
+  const re = new RegExp('^' + patron.split('*').map(esc).join('[^?#]*') + '([?#].*)?$');
+  await page.route(re, async (route) => {
+    const r = route.request();
+    if (r.method() === 'PATCH' && /c_instructions/.test(r.postData() ?? '')) {
+      bloqueados.push(`${r.method()} ${r.url().replace(/\?.*/, '')}`);
+      return route.abort('failed');
+    }
+    return route.continue();
+  });
+}
+
 test.describe('B2C-45 — Instrucciones al picker', () => {
   for (const [ff, vp, L, sufijo] of [
     ['Desktop 1440x900', DESKTOP, 'D', 'Desktop'],
     ['Mobile 390x844', MOBILE, 'M', 'Mobile'],
   ] as const) {
     test.describe(ff, () => {
-      test.use(vp);
+      // WebKit no deja interceptar las requests con page.route mientras haya service worker.
+      test.use({ ...vp, serviceWorkers: 'block' });
       test.describe.configure({ timeout: 300000 });
       const id = (n: string) => `TC-B2C45-${L}-${n}`;
 
@@ -251,8 +277,79 @@ test.describe('B2C-45 — Instrucciones al picker', () => {
         await modal.root.waitFor({ state: 'hidden', timeout: 20000 });
         await carro.capturarEvidencia(cp, 7, 'shelf con la nota del invitado');
         await expect(modal.abrirEdicion, '«Editar instrucciones» en el shelf').toBeVisible();
-        // {TEXTO_INSTRUCCION_001} tiene más de 30 caracteres: el shelf lo muestra truncado (regla de D/M-005).
-        await expect(modal.nota, 'el shelf muestra la nota guardada (truncada a 30)').toHaveText(notaTruncada(texto));
+        await expect(modal.nota, 'el shelf muestra «Nota: {TEXTO_INSTRUCCION_001}» (truncada si pasa de 30)').toHaveText(notaEsperada(texto));
+      });
+
+      // --- Errores del servicio de comentarios -----------------------------------------------
+      /** El toast de error queda hasta cerrarlo con la X: sigue visible a los 5 s y se cierra con su X. */
+      async function toastDeErrorPersistente(page: Page, toast: import('@playwright/test').Locator, cp: string, paso: number, carro: CarroPage): Promise<void> {
+        await page.waitForTimeout(5000);
+        await expect.soft(toast, 'el toast sigue visible a los 5 s (se cierra solo con la X)').toBeVisible();
+        await carro.capturarEvidencia(cp, paso, 'toast de error');
+        const x = toast.getByRole('button').first();
+        await expect.soft(x, 'el toast tiene X para cerrarlo').toBeVisible();
+        await x.click().catch(() => {});
+        await expect.soft(toast, 'la X cierra el toast').toBeHidden({ timeout: 10000 });
+      }
+
+      test(`${id('012')} · Un error al guardar una instrucción nueva muestra CRT-026 [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+        const cp = id('012');
+        const texto = declarado(testData, 'TEXTO_INSTRUCCION_001');
+        const carro = await carroSinInstruccion(page, testData);
+        const bloqueados: string[] = [];
+        await bloquearComentario(page, testData, bloqueados);
+        const modal = await new InstruccionesModal(page).abrir();
+        await modal.escribir(texto);
+        await carro.capturarEvidencia(cp, 5, 'modal con la instrucción escrita (request bloqueada)', { elemento: modal.root });
+        await modal.agregar.click();
+        const toast = modal.toast(/no pudimos agregar tu comentario/i);
+        await expect(toast, 'toast «No pudimos agregar tu comentario. Vuelve a intentarlo.» (CRT-026)').toBeVisible({ timeout: 20000 });
+        test.info().annotations.push({ type: 'toast', description: (await toast.innerText()).replace(/\s+/g, ' ') }, { type: 'bloqueo', description: bloqueados.join(' · ') || '(ninguna request bloqueada)' });
+        await expect.soft(modal.root, 'el modal se cierra').toBeHidden({ timeout: 15000 });
+        await toastDeErrorPersistente(page, toast, cp, 7, carro);
+        await expect.soft(modal.abrirNuevo, 'el shelf mantiene «Agregar instrucciones»').toBeVisible();
+        await expect.soft(modal.nota, 'sin nota en el shelf').toBeHidden();
+        await carro.capturarEvidencia(cp);
+      });
+
+      test(`${id('013')} · Un error al eliminar desde el modal de edición muestra CRT-027 [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+        const cp = id('013');
+        const texto = declarado(testData, 'TEXTO_INSTRUCCION_001');
+        const carro = await carroConInstruccion(page, testData);
+        const bloqueados: string[] = [];
+        await bloquearComentario(page, testData, bloqueados);
+        const modal = await new InstruccionesModal(page).editar();
+        await modal.eliminarComentario.click();
+        await expect(modal.confirmacionBorrado, 'modal de confirmación «Eliminar comentario»').toBeVisible({ timeout: 15000 });
+        await carro.capturarEvidencia(cp, 6, 'confirmación «Eliminar comentario» (request bloqueada)', { elemento: modal.confirmacionBorrado });
+        await modal.siEliminar.click();
+        const toast = modal.toast(/no pudimos eliminar tu comentario/i);
+        await expect(toast, 'toast «No pudimos eliminar tu comentario. Inténtalo nuevamente.» (CRT-027)').toBeVisible({ timeout: 20000 });
+        test.info().annotations.push({ type: 'toast', description: (await toast.innerText()).replace(/\s+/g, ' ') }, { type: 'bloqueo', description: bloqueados.join(' · ') || '(ninguna request bloqueada)' });
+        await expect.soft(modal.root, 'el modal se cierra').toBeHidden({ timeout: 15000 });
+        await toastDeErrorPersistente(page, toast, cp, 8, carro);
+        await expect.soft(modal.nota, 'la nota permanece en el shelf').toHaveText(notaEsperada(texto));
+        await carro.capturarEvidencia(cp);
+      });
+
+      test(`${id('014')} · Un error al editar muestra CRT-075 y el comentario original se mantiene [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+        const cp = id('014');
+        const texto = declarado(testData, 'TEXTO_INSTRUCCION_001');
+        const nuevo = declarado(testData, 'TEXTO_INSTRUCCION_002');
+        const carro = await carroConInstruccion(page, testData);
+        const bloqueados: string[] = [];
+        await bloquearComentario(page, testData, bloqueados);
+        const modal = await new InstruccionesModal(page).editar();
+        await modal.escribir(nuevo);
+        await carro.capturarEvidencia(cp, 5, 'modal con el texto nuevo (request bloqueada)', { elemento: modal.root });
+        await modal.confirmar.click();
+        const toast = modal.toast(/no pudimos editar tu comentario/i);
+        await expect(toast, 'toast «No pudimos editar tu comentario. Inténtalo nuevamente.» (CRT-075)').toBeVisible({ timeout: 20000 });
+        test.info().annotations.push({ type: 'toast', description: (await toast.innerText()).replace(/\s+/g, ' ') }, { type: 'bloqueo', description: bloqueados.join(' · ') || '(ninguna request bloqueada)' });
+        await expect.soft(modal.root, 'el modal se cierra').toBeHidden({ timeout: 15000 });
+        await toastDeErrorPersistente(page, toast, cp, 7, carro);
+        await expect.soft(modal.nota, 'el shelf mantiene {TEXTO_INSTRUCCION_001}').toHaveText(notaEsperada(texto));
+        await carro.capturarEvidencia(cp);
       });
     });
   }

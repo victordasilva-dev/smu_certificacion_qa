@@ -96,7 +96,8 @@
     "Drawer «Están de vuelta» (data-testid sf-restock-confirm) aparece tras cambios en el carro y deja el footer aria-hidden: cerrarlo antes de buscar contentinfo/CTA.",
     "OTP: el modal de login se confirma con «Validar»; el de cambio de tienda con «Continuar». Con el carro vacío, cambiar a despacho no pide OTP.",
     "Invitado: con stock 0 la PDP muestra «Pronto disponible» pero el carro del invitado no marca el ítem como no disponible (D-010/M-010 en Bloqueado Data, igual que B2C-46).",
-    "Mobile (webkit): cada «Sumar <producto>» tiene una copia oculta; usar locator(\"visible=true\"). La cantidad «1 un.» está en la tarjeta (ancestro que contiene «c/u»), no en el contenedor de botones, y su textContent va pegado («instrucciones1 un.»)."
+    "Mobile (webkit): cada «Sumar <producto>» tiene una copia oculta; usar locator(\"visible=true\"). La cantidad «1 un.» está en la tarjeta (ancestro que contiene «c/u»), no en el contenedor de botones, y su textContent va pegado («instrucciones1 un.»).",
+    "2026-12-14 (B2C-46 M-001/003/004): el carro va ~30 s atrás de la PDP con los cambios de allocation de BM. Si se entra al carro apenas la PDP muestra stock tras reponer, el carro sigue en «Pronto disponible» y no muestra «Están de vuelta» (falló 2 de 4 veces en Mobile; Desktop pasó). Con 45 s extra tras la PDP pasó. Restaurar: 674797-UN allocation 0, 037972-KG 999; la cuenta comprador vuelve a «Casa» (Calle Uno 23) eligiendo la guardada en el modal de entrega."
   ],
   "page_objects": {
     "exists": true,

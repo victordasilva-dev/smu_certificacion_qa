@@ -32,6 +32,9 @@ import { MetodoEntregaModal } from './pages/MetodoEntregaModal';
  * Un ítem solo queda «no disponible» si se baja su stock con el ítem ya en el carro: cambiar de tienda lo
  * quita del carro (2026-12-10). Por eso cada caso fija primero la tienda, arma el carro con stock, baja a
  * 0, comprueba la sección de no disponibles y recién ahí repone. Llevan `@bm` (en CI se saltan).
+ *
+ * 2026-12-14: D-001/003/004 corren también en Mobile (M-001/003/004). reponer() espera 45 s extra tras ver
+ * stock en la PDP: el carro va atrás de la PDP y entrando enseguida no detecta el restock.
  */
 
 const SESION = path.resolve('.qa/auth/b148-user.json');
@@ -194,6 +197,9 @@ async function dejarNoDisponible(page: Page, testData: LoadedTestData, cp: strin
 async function reponer(page: Page, testData: LoadedTestData, cp: string, sku: string, n: number | string, paso: number): Promise<void> {
   await pasoBM({ lista: declarado(testData, 'INVENTORY_LIST_TIENDA_RESTOCK'), sku, accion: String(n), captura: `test-results/evidence/${cp}-p0${paso}-bm-restock.png` });
   await esperarStockEnPDP(page, sku, false);
+  // 2026-12-14 (M-001/M-004): el carro va ~30 s atrás de la PDP (tardó 29 s en marcar el no disponible);
+  // entrando apenas la PDP mostró stock, el carro seguía en «Pronto disponible» y no hubo modal. Se da ese margen.
+  await page.waitForTimeout(Number(process.env.QA_CARRO_DESFASE_MS ?? 45_000));
 }
 
 /** Paso 1 del caso: entra al carro sin cerrar nada y espera el modal. */
@@ -210,107 +216,12 @@ test.describe('B2C-46 — Están de vuelta con restock en BM', { tag: '@bm' }, (
     test.use(DESKTOP);
 
     test.describe('Sesión {USER_AUTH_001}', { tag: '@otp' }, () => {
-      const AUTH = '.qa/auth/b46-user.json';
-      const cantidad = (n: number) => new RegExp(`(?<![\\d,.])${n}\\s*(un|unid)`, 'i'); // «…500 ml2 un.»: sin \b entre «l» y «2»
 
       test('TC-B2C46-D-005 · Si ningún no disponible recuperó stock no se muestra el modal (Desktop)', async ({ page, testData }) => {
         const cp = 'TC-B2C46-D-005';
         await casoSinRestock(page, testData, cp);
       });
 
-      test('TC-B2C46-D-001 · Al ingresar al carro con productos repuestos se muestra el modal Están de vuelta (Desktop)', async ({ page, testData }) => {
-        const cp = 'TC-B2C46-D-001';
-        test.setTimeout(600000);
-        const sku = declarado(testData, 'SKU_UNITARIO');
-        await sesionDe(page, testData, 'USER_AUTH_001', AUTH);
-        await fijarRetiro(page, testData, 'TIENDA_RESTOCK', 'USER_AUTH_001');
-        await pasoBM({ lista: declarado(testData, 'INVENTORY_LIST_TIENDA_RESTOCK'), sku, accion: '50' });
-        await esperarStockEnPDP(page, sku, false);
-        const nombres = await armarCarro(page, [{ sku: declarado(testData, 'SKU_VALID_001') }, { sku, unidades: 2 }]);
-        await dejarNoDisponible(page, testData, cp, sku, nombres[sku], 1);
-        await reponer(page, testData, cp, sku, 2, 2);
-
-        // Pasos 1-3 — entra al carro y revisa el modal.
-        const { carro, modal, abierto } = await entrarAlCarro(page);
-        await carro.capturarEvidencia(cp, 3, 'modal al entrar al carro');
-        expect(abierto, 'se muestra el modal «Están de vuelta»').toBe(true);
-        await modal.root.screenshot({ path: `test-results/evidence/${cp}-p03-modal-detalle.png` }).catch(() => {});
-        await expect.soft(modal.titulo, 'título «Están de vuelta»').toBeVisible();
-        await expect.soft(modal.subtitulo, 'subtítulo').toHaveText(/estos productos volvieron a estar disponibles,?\s*los agregamos a tu carro/i);
-        await expect.soft(modal.botonCerrar, 'ícono X').toBeVisible();
-        await expect.soft(modal.botonEntendido, 'botón «Entendido»').toHaveText(/entendido/i);
-        const item = modal.item(nombres[sku]);
-        await expect(item, `${nombres[sku]} en la lista de recuperados`).toBeVisible();
-        await expect(item, 'cantidad disponible actual y unidad de medida').toContainText(cantidad(2));
-        test.info().annotations.push({ type: 'modal', description: (await modal.root.innerText()).replace(/\s+/g, ' ').slice(0, 400) });
-        await carro.capturarEvidencia(cp);
-      });
-
-      test('TC-B2C46-D-004 · El modal Están de vuelta se muestra una sola vez en la sesión (Desktop)', async ({ page, testData }) => {
-        const cp = 'TC-B2C46-D-004';
-        test.setTimeout(600000);
-        const sku = declarado(testData, 'SKU_UNITARIO');
-        await sesionDe(page, testData, 'USER_AUTH_001', AUTH);
-        await fijarRetiro(page, testData, 'TIENDA_RESTOCK', 'USER_AUTH_001');
-        await pasoBM({ lista: declarado(testData, 'INVENTORY_LIST_TIENDA_RESTOCK'), sku, accion: '50' });
-        await esperarStockEnPDP(page, sku, false);
-        const nombres = await armarCarro(page, [{ sku: declarado(testData, 'SKU_VALID_001') }, { sku, unidades: 2 }]);
-        await dejarNoDisponible(page, testData, cp, sku, nombres[sku], 1);
-        await reponer(page, testData, cp, sku, 2, 2);
-
-        // Pasos 1-3 — el modal aparece al entrar.
-        const { carro, modal, abierto } = await entrarAlCarro(page);
-        await carro.capturarEvidencia(cp, 3, 'modal «Están de vuelta»');
-        expect(abierto, 'precondición del paso 4: el modal se muestra').toBe(true);
-        // Paso 4 — Entendido.
-        await modal.entendido();
-        await expect(modal.botonEntendido, 'el modal se cierra').toBeHidden({ timeout: 10000 });
-        await carro.capturarEvidencia(cp, 4, 'tras «Entendido»');
-        // Paso 5 — Home y de vuelta al carro, en la misma sesión.
-        const home = await new PaginaHabilitada(page).goto();
-        await home.capturarEvidencia(cp, 5, 'Home');
-        await new CarroPage(page).goto();
-        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
-        await page.waitForTimeout(5000);
-        await carro.capturarEvidencia(cp, 6, 'carro al volver');
-        await expect(modal.rastro, 'el modal no se vuelve a mostrar').toHaveCount(0);
-        await carro.capturarEvidencia(cp);
-      });
-
-      test('TC-B2C46-D-003 · Un pesable repuesto se lista en el modal con su unidad de medida (Desktop)', async ({ page, testData }) => {
-        const cp = 'TC-B2C46-D-003';
-        test.setTimeout(600000);
-        const sku = declarado(testData, 'SKU_PESABLE');
-        await sesionDe(page, testData, 'USER_AUTH_001', AUTH);
-        await fijarRetiro(page, testData, 'TIENDA_RESTOCK', 'USER_AUTH_001');
-        // El pesable se agrega por paquetes de 0,5 kg (la PDP cuenta «un.») y el carro lo muestra en kg
-        // (2026-12-11: 11 paquetes = «5,5 kg.»): «1 kg» son 2 paquetes, y se comprueba en el carro.
-        const nombres = await armarCarro(page, [{ sku: declarado(testData, 'SKU_VALID_001') }, { sku, unidades: 1 }]);
-        // En el carro el pesable se ve en kg («2,0 kg.»); se ajusta con Sumar/Restar hasta 1 kg.
-        await new CarroPage(page).goto();
-        const unKg = /^\s*1(,0)?\s*kg\.?\s*$/i;
-        const fila = page.locator('main div').filter({ has: page.getByRole('button', { name: `Eliminar ${nombres[sku]}`, exact: true }) }).filter({ hasText: /kg/i }).last();
-        for (let i = 0; i < 10; i++) {
-          const txt = ((await fila.getByText(/\d+([.,]\d+)?\s*kg/i).first().innerText().catch(() => '')) || '').trim();
-          if (unKg.test(txt)) break;
-          const kg = Number((txt.match(/[\d.,]+/)?.[0] ?? '0').replace(',', '.'));
-          await fila.getByRole('button', { name: new RegExp(`^${kg > 1 ? 'restar' : 'sumar'} `, 'i') }).first().click();
-          await page.waitForTimeout(2500);
-        }
-        await exigirVisible(page.locator('main').getByText(unKg).first(), `el carro no muestra «1 kg» de ${sku}`, 20000);
-        await dejarNoDisponible(page, testData, cp, sku, nombres[sku], 1);
-        await reponer(page, testData, cp, sku, 999, 2);
-
-        const { carro, modal, abierto } = await entrarAlCarro(page);
-        await carro.capturarEvidencia(cp, 3, 'modal al entrar al carro');
-        expect(abierto, 'se muestra el modal «Están de vuelta»').toBe(true);
-        await modal.root.screenshot({ path: `test-results/evidence/${cp}-p03-modal-detalle.png` }).catch(() => {});
-        const item = modal.item(nombres[sku]);
-        await expect(item, `${nombres[sku]} en la lista`).toBeVisible();
-        await expect(item, 'cantidad y unidad de medida en kg').toContainText(/\d+([.,]\d+)?\s*kg/i);
-        test.info().annotations.push({ type: 'modal', description: (await modal.root.innerText()).replace(/\s+/g, ' ').slice(0, 400) });
-        await carro.capturarEvidencia(cp);
-      });
     });
 
     test('TC-B2C46-D-002 · Un invitado con productos repuestos también ve el modal Están de vuelta (Desktop)', async ({ page, testData }) => {
@@ -346,6 +257,101 @@ test.describe('B2C-46 — Están de vuelta con restock en BM', { tag: '@bm' }, (
         });
       }
 
+      const cantidad = (n: number) => new RegExp(`(?<![\\d,.])${n}\\s*(un|unid)`, 'i'); // «…500 ml2 un.»: sin \b entre «l» y «2»
+
+      test(`TC-B2C46-${L}-001 · Al ingresar al carro con productos repuestos se muestra el modal Están de vuelta (${sufijo})`, async ({ page, testData }) => {
+        const cp = `TC-B2C46-${L}-001`;
+        test.setTimeout(600000);
+        const sku = declarado(testData, 'SKU_UNITARIO');
+        await sesionDe(page, testData, 'USER_AUTH_001', '.qa/auth/b46-user.json');
+        await fijarRetiro(page, testData, 'TIENDA_RESTOCK', 'USER_AUTH_001');
+        await pasoBM({ lista: declarado(testData, 'INVENTORY_LIST_TIENDA_RESTOCK'), sku, accion: '50' });
+        await esperarStockEnPDP(page, sku, false);
+        const nombres = await armarCarro(page, [{ sku: declarado(testData, 'SKU_VALID_001') }, { sku, unidades: 2 }]);
+        await dejarNoDisponible(page, testData, cp, sku, nombres[sku], 1);
+        await reponer(page, testData, cp, sku, 2, 2);
+
+        // Pasos 1-3 — entra al carro y revisa el modal.
+        const { carro, modal, abierto } = await entrarAlCarro(page);
+        await carro.capturarEvidencia(cp, 3, 'modal al entrar al carro');
+        expect(abierto, 'se muestra el modal «Están de vuelta»').toBe(true);
+        await modal.root.screenshot({ path: `test-results/evidence/${cp}-p03-modal-detalle.png` }).catch(() => {});
+        await expect.soft(modal.titulo, 'título «Están de vuelta»').toBeVisible();
+        await expect.soft(modal.subtitulo, 'subtítulo').toHaveText(/estos productos volvieron a estar disponibles,?\s*los agregamos a tu carro/i);
+        await expect.soft(modal.botonCerrar, 'ícono X').toBeVisible();
+        await expect.soft(modal.botonEntendido, 'botón «Entendido»').toHaveText(/entendido/i);
+        const item = modal.item(nombres[sku]);
+        await expect(item, `${nombres[sku]} en la lista de recuperados`).toBeVisible();
+        await expect(item, 'cantidad disponible actual y unidad de medida').toContainText(cantidad(2));
+        test.info().annotations.push({ type: 'modal', description: (await modal.root.innerText()).replace(/\s+/g, ' ').slice(0, 400) });
+        await carro.capturarEvidencia(cp);
+      });
+
+      test(`TC-B2C46-${L}-004 · El modal Están de vuelta se muestra una sola vez en la sesión (${sufijo})`, async ({ page, testData }) => {
+        const cp = `TC-B2C46-${L}-004`;
+        test.setTimeout(600000);
+        const sku = declarado(testData, 'SKU_UNITARIO');
+        await sesionDe(page, testData, 'USER_AUTH_001', '.qa/auth/b46-user.json');
+        await fijarRetiro(page, testData, 'TIENDA_RESTOCK', 'USER_AUTH_001');
+        await pasoBM({ lista: declarado(testData, 'INVENTORY_LIST_TIENDA_RESTOCK'), sku, accion: '50' });
+        await esperarStockEnPDP(page, sku, false);
+        const nombres = await armarCarro(page, [{ sku: declarado(testData, 'SKU_VALID_001') }, { sku, unidades: 2 }]);
+        await dejarNoDisponible(page, testData, cp, sku, nombres[sku], 1);
+        await reponer(page, testData, cp, sku, 2, 2);
+
+        // Pasos 1-3 — el modal aparece al entrar.
+        const { carro, modal, abierto } = await entrarAlCarro(page);
+        await carro.capturarEvidencia(cp, 3, 'modal «Están de vuelta»');
+        expect(abierto, 'precondición del paso 4: el modal se muestra').toBe(true);
+        // Paso 4 — Entendido.
+        await modal.entendido();
+        await expect(modal.botonEntendido, 'el modal se cierra').toBeHidden({ timeout: 10000 });
+        await carro.capturarEvidencia(cp, 4, 'tras «Entendido»');
+        // Paso 5 — Home y de vuelta al carro, en la misma sesión.
+        const home = await new PaginaHabilitada(page).goto();
+        await home.capturarEvidencia(cp, 5, 'Home');
+        await new CarroPage(page).goto();
+        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+        await page.waitForTimeout(5000);
+        await carro.capturarEvidencia(cp, 6, 'carro al volver');
+        await expect(modal.rastro, 'el modal no se vuelve a mostrar').toHaveCount(0);
+        await carro.capturarEvidencia(cp);
+      });
+
+      test(`TC-B2C46-${L}-003 · Un pesable repuesto se lista en el modal con su unidad de medida (${sufijo})`, async ({ page, testData }) => {
+        const cp = `TC-B2C46-${L}-003`;
+        test.setTimeout(600000);
+        const sku = declarado(testData, 'SKU_PESABLE');
+        await sesionDe(page, testData, 'USER_AUTH_001', '.qa/auth/b46-user.json');
+        await fijarRetiro(page, testData, 'TIENDA_RESTOCK', 'USER_AUTH_001');
+        // El pesable se agrega por paquetes de 0,5 kg (la PDP cuenta «un.») y el carro lo muestra en kg
+        // (2026-12-11: 11 paquetes = «5,5 kg.»): «1 kg» son 2 paquetes, y se comprueba en el carro.
+        const nombres = await armarCarro(page, [{ sku: declarado(testData, 'SKU_VALID_001') }, { sku, unidades: 1 }]);
+        // En el carro el pesable se ve en kg («2,0 kg.»); se ajusta con Sumar/Restar hasta 1 kg.
+        await new CarroPage(page).goto();
+        const unKg = /^\s*1(,0)?\s*kg\.?\s*$/i;
+        const fila = page.locator('main div').filter({ has: page.getByRole('button', { name: `Eliminar ${nombres[sku]}`, exact: true }) }).filter({ hasText: /kg/i }).last();
+        for (let i = 0; i < 10; i++) {
+          const txt = ((await fila.getByText(/\d+([.,]\d+)?\s*kg/i).first().innerText().catch(() => '')) || '').trim();
+          if (unKg.test(txt)) break;
+          const kg = Number((txt.match(/[\d.,]+/)?.[0] ?? '0').replace(',', '.'));
+          await fila.getByRole('button', { name: new RegExp(`^${kg > 1 ? 'restar' : 'sumar'} `, 'i') }).first().click();
+          await page.waitForTimeout(2500);
+        }
+        await exigirVisible(page.locator('main').getByText(unKg).first(), `el carro no muestra «1 kg» de ${sku}`, 20000);
+        await dejarNoDisponible(page, testData, cp, sku, nombres[sku], 1);
+        await reponer(page, testData, cp, sku, 999, 2);
+
+        const { carro, modal, abierto } = await entrarAlCarro(page);
+        await carro.capturarEvidencia(cp, 3, 'modal al entrar al carro');
+        expect(abierto, 'se muestra el modal «Están de vuelta»').toBe(true);
+        await modal.root.screenshot({ path: `test-results/evidence/${cp}-p03-modal-detalle.png` }).catch(() => {});
+        const item = modal.item(nombres[sku]);
+        await expect(item, `${nombres[sku]} en la lista`).toBeVisible();
+        await expect(item, 'cantidad y unidad de medida en kg').toContainText(/\d+([.,]\d+)?\s*kg/i);
+        test.info().annotations.push({ type: 'modal', description: (await modal.root.innerText()).replace(/\s+/g, ' ').slice(0, 400) });
+        await carro.capturarEvidencia(cp);
+      });
       test(`TC-B2C46-${L}-008 · Con un restock parcial el modal Están de vuelta lista solo la cantidad repuesta (${sufijo})`, async ({ page, testData }) => {
         const cp = `TC-B2C46-${L}-008`;
         test.setTimeout(600000);

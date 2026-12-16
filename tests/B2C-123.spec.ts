@@ -12,6 +12,7 @@ import { LoadedTestData } from './support/testData';
 import { CarroPage } from './pages/CarroPage';
 import { DatosEntregaPage } from './pages/DatosEntregaPage';
 import { AgotarseModal } from './pages/AgotarseModal';
+import { CarroSecciones } from './pages/CarroSecciones';
 
 /**
  * B2C-123 — Sin cobertura: el modal "Aún no llegamos a esta dirección".
@@ -52,7 +53,10 @@ async function iniciarSesion(page: Page, testData: LoadedTestData): Promise<Pagi
   const home = await new PaginaHabilitada(page).goto();
   await home.cookies.aceptarSiAparece();
   const login = new LoginModal(page);
-  const conSesion = await home.header.saludo.waitFor({ state: 'visible', timeout: 20000 }).then(() => true, () => false);
+  // En Mobile el header muestra el avatar con iniciales, no «Hola, …»: sin «Ingresa aquí» visible, hay sesión (2026-12-15).
+  const conSesion =
+    (await home.header.saludo.waitFor({ state: 'visible', timeout: 15000 }).then(() => true, () => false)) ||
+    !(await login.disparador.isVisible().catch(() => false));
   if (!conSesion) {
     const desde = marcaOtp();
     await login.pedirCodigo(correoUsuario(testData));
@@ -166,8 +170,12 @@ async function confirmarSinCobertura(modal: MetodoEntregaModal, direccion: strin
   await expect(sugerencia, `sugerencia de Google para ${direccion}`).toBeVisible({ timeout: 30000 });
   await modal.capturarModal(cp, paso, `sugerencia para ${direccion}`);
   await sugerencia.click();
-  await modal.confirmacionPin.getByRole('button', { name: /continuar con detalles de la direcci[óo]n/i }).click();
-  await modal.confirmacionPin.getByRole('button', { name: /^agregar direcci[óo]n$/i }).click();
+  // Desde 2026-11-16 el sitio puede saltarse «Continuar con detalles de la dirección» e ir directo a «Agregar dirección».
+  const continuar = modal.confirmacionPin.getByRole('button', { name: /continuar con detalles de la direcci[óo]n/i });
+  const agregar = modal.confirmacionPin.getByRole('button', { name: /^agregar direcci[óo]n$/i });
+  await expect(continuar.or(agregar).first()).toBeVisible({ timeout: 30000 });
+  if (await continuar.isVisible()) await continuar.click();
+  await agregar.click();
   await expect(modal.modalSinCobertura, 'modal «Aún no llegamos a esta dirección»').toBeVisible({ timeout: 30000 });
 }
 
@@ -361,14 +369,74 @@ test.describe('B2C-123 — Sin cobertura', () => {
       });
 
       test(`TC-B2C123-${L}-011 · Al iniciar sesión, una dirección que sigue sin cobertura mantiene la etiqueta «Despacho sin cobertura» [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
-        test.setTimeout(300000);
+        test.setTimeout(420000);
         const cp = `TC-B2C123-${L}-011`;
-        await iniciarSesionSinCobertura(page, testData);
-        const { home, texto } = await storeLocatorTrasEntrar(page);
-        test.info().annotations.push({ type: 'store-locator', description: texto });
-        await home.capturarEvidencia(cp, 2, `Store Locator tras entrar: ${texto}`, { elemento: home.header.barraDelSitio });
-        expect(texto, 'el Store Locator mantiene la etiqueta «Despacho sin cobertura»').toMatch(/despacho sin cobertura/i);
-        await home.capturarEvidencia(cp);
+        // 2026-12-15: {COMPRADOR_DIRECCION_SIN_COBERTURA_USER} no existe en DEV; se declaró {USER_AUTH_001}, que tiene guardada
+        // la dirección «Sin cobertura» (Mechique, Los Lagos). Precondición: dejarla activa; luego una sesión nueva.
+        try {
+          const home0 = await iniciarSesion(page, testData);
+          await home0.header.storeLocator.click();
+          const modal = await new MetodoEntregaModal(page).esperarAbierto();
+          await modal.tabDespachoDomicilio.click();
+          await modal.root.getByRole('button').filter({ hasText: /mechique/i }).first().click();
+          if (await modal.modalSinCobertura.waitFor({ state: 'visible', timeout: 15000 }).then(() => true, () => false)) {
+            await modal.modalSinCobertura.getByRole('button', { name: /^continuar con esta direcci[óo]n$/i }).click();
+          }
+          await confirmarConOtp(page, testData);
+          const pre = await storeLocatorTrasEntrar(page);
+          test.info().annotations.push({ type: 'precondición', description: pre.texto });
+          await pre.home.capturarEvidencia(cp, 1, `precondición: ${pre.texto}`, { elemento: pre.home.header.barraDelSitio });
+          if (!/despacho sin cobertura/i.test(pre.texto)) throw new Error(`PRECONDICION_NO_DISPONIBLE: no quedó activa la dirección «Sin cobertura» (header: ${pre.texto})`);
+          // Sesión nueva: se borran cookies y almacenamiento y se vuelve a entrar con OTP.
+          await page.context().clearCookies();
+          await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); }).catch(() => {});
+          if (fs.existsSync(SESION)) fs.rmSync(SESION);
+          await iniciarSesion(page, testData);
+          const { home, texto } = await storeLocatorTrasEntrar(page);
+          test.info().annotations.push({ type: 'store-locator', description: texto });
+          await home.capturarEvidencia(cp, 2, `Store Locator tras entrar: ${texto}`, { elemento: home.header.barraDelSitio });
+          await home.capturarEvidencia(cp);
+          expect(texto, 'el Store Locator mantiene la etiqueta «Despacho sin cobertura»').toMatch(/despacho sin cobertura/i);
+        } finally {
+          await asegurarCasa(page, testData).catch(() => {});
+        }
+      });
+
+      test(`TC-B2C123-${L}-008 · Con dirección sin cobertura los productos del carro quedan no disponibles [Guest] (${sufijo})`, async ({ page, testData }) => {
+        const cp = `TC-B2C123-${L}-008`;
+        const activa = token(testData, 'DIRECCION_DESPACHO_001')!;
+        // Precondición: el carro se arma con {DIRECCION_DESPACHO_001} (con cobertura), declarada el 2026-12-15.
+        let { modal } = await abrirModal(page);
+        await modal.fijarDireccionComoInvitado(activa, tramo(activa));
+        const pdp = await new PDPPage(page).abrir(token(testData, 'SKU_VALID_001')!);
+        const nombre = (await pdp.nombreDelProducto.innerText()).trim();
+        await pdp.agregarVisible.click();
+        await expect(pdp.header.miniCarrito, 'el carro contiene el SKU').toHaveAttribute('aria-label', /\b1\b/, { timeout: 15000 });
+        await pdp.capturarEvidencia(cp, 1, 'carro con el SKU y dirección con cobertura', { elemento: pdp.header.barraDelSitio });
+        ({ modal } = await abrirModal(page));
+        await confirmarSinCobertura(modal, token(testData, 'DIRECCION_SIN_COBERTURA')!, cp, 2);
+        await modal.modalSinCobertura.getByRole('button', { name: /^continuar con esta direcci[óo]n$/i }).click();
+        const agotarse = new AgotarseModal(page);
+        if (await agotarse.root.waitFor({ state: 'visible', timeout: 30000 }).then(() => true, () => false)) {
+          await modal.capturarModal(cp, 3, 'modal «Algunos productos podrían agotarse»', page);
+          await agotarse.botonSi.click();
+        }
+        // Se confirma en el Home que quedó aplicada la dirección sin cobertura antes de mirar el carro.
+        const home = await new PaginaHabilitada(page).goto();
+        await expect(home.header.storeLocator, 'Store Locator con «Despacho sin cobertura»').toContainText(/despacho sin cobertura/i, { timeout: 30000 });
+        await home.capturarEvidencia(cp, 3, 'Home con la dirección sin cobertura aplicada', { elemento: home.header.barraDelSitio });
+        const sec = new CarroSecciones(page);
+        let carro = await new CarroPage(page).goto();
+        // El carro puede tardar en marcar los no disponibles (B2C-46: ~30 s): se recarga hasta 2 min.
+        for (let i = 0; i < 6 && !(await sec.itemNoDisponible(nombre).isVisible().catch(() => false)); i++) {
+          await page.waitForTimeout(20000);
+          carro = await new CarroPage(page).goto();
+          await page.waitForTimeout(3000);
+        }
+        test.info().annotations.push({ type: 'carro', description: (await page.locator('main').innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 400) });
+        await carro.capturarEvidencia(cp, 4, 'carro con la dirección sin cobertura', { fullPage: true });
+        await expect(sec.itemNoDisponible(nombre), `${nombre} marcado como no disponible`).toBeVisible({ timeout: 20000 });
+        await carro.capturarEvidencia(cp);
       });
 
       test(`TC-B2C123-${L}-009 · Continuar con la dirección sin cobertura desde Mis envíos lleva al Home [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {

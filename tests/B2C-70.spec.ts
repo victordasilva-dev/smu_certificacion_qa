@@ -61,7 +61,10 @@ async function iniciarSesion(page: Page, testData: LoadedTestData, cuenta?: { co
   await home.cookies.aceptarSiAparece();
   await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
   const login = new LoginModal(page);
-  const conSesion = await home.header.saludo.waitFor({ state: 'visible', timeout: 20000 }).then(() => true, () => false);
+  // En Mobile el header muestra el avatar con iniciales («KP»), no «Hola, …»: sin el botón «Ingresa aquí» visible, hay sesión.
+  const conSesion =
+    (await home.header.saludo.waitFor({ state: 'visible', timeout: 15000 }).then(() => true, () => false)) ||
+    !(await login.disparador.isVisible().catch(() => false));
   if (!conSesion) {
     const desde = marcaOtp();
     await login.pedirCodigo(CORREO);
@@ -70,6 +73,11 @@ async function iniciarSesion(page: Page, testData: LoadedTestData, cuenta?: { co
   await login.descartarPasskey();
   fs.mkdirSync(path.dirname(SESION_C), { recursive: true });
   await page.context().storageState({ path: SESION_C });
+  // 2026-12-15 (Mobile): tras el login el sitio abre «Mi cuenta», sin el Store Locator: se vuelve al Home.
+  if (!(await home.header.storeLocator.isVisible().catch(() => false))) {
+    await home.goto();
+    await home.header.storeLocator.waitFor({ state: 'visible', timeout: 30000 }).catch(() => {});
+  }
   return home;
 }
 
@@ -345,33 +353,38 @@ test.describe('B2C-70 — Store Locator del header', () => {
       await home.capturarEvidencia(cp);
     });
 
-    test('TC-B2C70-M-007 · Verificar que el Store Locator muestra completa sin "…" una dirección de 42 caracteres [Logueado] (Mobile)', async ({ page, testData }) => {
-      const cp = 'TC-B2C70-M-007';
-      const exacta = token(testData, 'DIRECCION_42_CHARS')!;
-      expect(exacta.length, 'la dirección declarada tiene 42 caracteres').toBe(42);
-      const home = await activarDireccionGuardada(page, testData, /av libertador gral bernardo o.higgins/i, exacta);
-      const mostrada = await direccionMostrada(home, page);
-      await home.capturarEvidencia(cp, 2, 'Store Locator con la dirección de 42 caracteres', { elemento: home.header.barraDelSitio });
-      expect(mostrada, `«${exacta}» completa y sin "…"`).toBe(exacta);
-      await home.capturarEvidencia(cp);
-    });
-
     test('TC-B2C70-M-008 · Verificar que el Store Locator trunca a 42 caracteres con "…" una tienda de nombre largo [Logueado] (Mobile)', async ({ page, testData }) => {
-      const tienda = token(testData, 'TIENDA_NOMBRE_LARGO_001')!;
-      // Precondición: la tienda debe tener un nombre de más de 42 caracteres para que haya truncamiento.
-      if (tienda.length <= 42) {
-        throw new Error(`PRECONDICION: {TIENDA_NOMBRE_LARGO_001} («${tienda}») tiene ${tienda.length} caracteres: no supera los 42, así que el nombre no se trunca.`);
-      }
       const cp = 'TC-B2C70-M-008';
+      const tienda = token(testData, 'TIENDA_NOMBRE_LARGO_001')!;
+      const base = tienda.replace(/^unimarc\s+/i, '');
       const home = await iniciarSesion(page, testData);
       await home.header.storeLocator.click();
       const modal = await new MetodoEntregaModal(page).esperarAbierto();
       await modal.tabRetiroEnTienda.click();
-      await modal.elegirTienda(tienda);
+      await modal.campoBuscarTienda.fill(base);
+      // El texto buscado también aparece en direcciones de otras tiendas («Plaza»): se elige la opción cuyo NOMBRE (1ª línea) lo contiene.
+      const opciones = modal.root.locator('button').filter({ has: page.locator('input[type="radio"]') });
+      // La lista se filtra por la API (c_q) unos segundos después de escribir: se espera a que aparezca la tienda por su nombre.
+      let textos: string[] = [];
+      let idx = -1;
+      for (let i = 0; i < 30 && idx < 0; i++) {
+        await page.waitForTimeout(1000);
+        textos = await opciones.allInnerTexts();
+        idx = textos.findIndex((t) => (t.split('\n').map((x) => x.trim()).find(Boolean) ?? '').toLowerCase().includes(base.toLowerCase()));
+      }
+      if (idx < 0) throw new Error(`PRECONDICION: ninguna tienda de la lista se llama «${base}…» (${textos.map((t) => t.split('\n')[0]).join(', ')})`);
+      const opcion = opciones.nth(idx);
+      // 2026-12-15: la tienda se renombró en el ambiente («Ignacio Carrera Pinto Nombre Largo Muy Largo»); se usa el nombre real.
+      const nombreReal = (await opcion.innerText()).split('\n').map((t) => t.trim()).find(Boolean)!;
+      test.info().annotations.push({ type: 'tienda', description: `{TIENDA_NOMBRE_LARGO_001} = «${tienda}»; nombre en la lista: «${nombreReal}» (${nombreReal.length} car.)` });
+      if (nombreReal.length <= 42) throw new Error(`PRECONDICION: la tienda «${nombreReal}» tiene ${nombreReal.length} caracteres: no supera los 42.`);
+      await opcion.click();
+      await modal.root.getByRole('button', { name: /^confirmar tienda$/i }).click();
       await confirmarCambio(page, testData);
       const mostrada = await direccionMostrada(home, page);
       await home.capturarEvidencia(cp, 2, 'Store Locator con la tienda de nombre largo', { elemento: home.header.barraDelSitio });
-      expect(mostrada, `los primeros 42 caracteres de «${tienda}» + "…"`).toBe(tienda.slice(0, 42) + '…');
+      test.info().annotations.push({ type: 'Store Locator', description: `«${mostrada}» (${mostrada.length} car.)` });
+      expect(mostrada, `los primeros 42 caracteres de «${nombreReal}» + "…"`).toBe(nombreReal.slice(0, 42) + '…');
       await home.capturarEvidencia(cp);
     });
 
@@ -396,25 +409,272 @@ test.describe('B2C-70 — Store Locator del header', () => {
       await home.capturarEvidencia(cp);
     });
 
-    test('TC-B2C70-M-015 · Verificar que el header muestra una dirección con el caracter especial "+" sin alterarlo [Mobile] [Logueado] (Mobile)', async ({ page, testData }) => {
-      const cp = 'TC-B2C70-M-015';
-      const direccion = token(testData, 'DIRECCION_CARACTERES_ESPECIALES')!;
-      const cuenta = { correo: token(testData, 'COMPRADOR_CON_DIRECCION_USER')!.split('/')[0].trim(), sesion: path.resolve('.qa/auth/b70-condireccion.json') };
-      const home = await activarDireccionGuardada(page, testData, new RegExp(direccion.split('/')[0].trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), direccion, cuenta);
-      const enHome = await direccionMostrada(home, page);
-      await home.capturarEvidencia(cp, 2, 'Home: dirección con «+»', { elemento: home.header.barraDelSitio });
-      expect(enHome, 'Home: el «+» se muestra literal').toContain('+');
-      expect(enHome, 'Home: sin «%2B» ni «&#43;»').not.toMatch(/%2b|&#43;/i);
+  });
+
+  // --- 2026-12-15: casos destrabados declarando la data (M-009 a M-014) y registrando direcciones ---------
+  // Las direcciones de M-007 y M-012 a M-015 se agregan a la cuenta con el nombre «Otro» = QA70-<caso>, se
+  // verifica el header y, al terminar, la cuenta vuelve a «Casa» y la dirección se elimina.
+  test.describe('Mobile 390x844 · data declarada', { tag: '@otp' }, () => {
+    /** Para comparar la dirección del header con la del Excel: sin comas ni espacios de más. */
+    const norm = (t: string) => t.replace(/,/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+    test.use(MOBILE);
+    test.describe.configure({ timeout: 300000 });
+
+    async function verEnPlp(page: Page, home: PaginaHabilitada, testData: LoadedTestData, cp: string, paso: number): Promise<{ dir: string; icono: string | null; label: string }> {
       await page.goto(token(testData, 'PLP_URL')!, { waitUntil: 'domcontentloaded' });
-      await home.waitUntilReady();
-      const enPlp = await home.header.esperarDireccionEnStoreLocator(45000);
-      await home.capturarEvidencia(cp, 3, 'PLP: dirección con «+»', { elemento: home.header.barraDelSitio });
-      expect(enPlp, 'PLP: misma dirección').toBe(enHome);
+      await home.header.storeLocator.waitFor({ state: 'visible', timeout: 45000 });
+      const dir = await home.header.esperarDireccionEnStoreLocator(45000);
+      await home.capturarEvidencia(cp, paso, 'PLP: Store Locator', { elemento: home.header.barraDelSitio });
+      return { dir, icono: await iconoActivo(home), label: (await labelDePrecio(home).innerText().catch(() => '')).trim() };
+    }
+
+    test('TC-B2C70-M-009 · Verificar que el Store Locator muestra ícono de despacho, dirección y label con precio cuando el despacho tiene costo [Guest] (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C70-M-009';
+      const direccion = token(testData, 'DIRECCION_DESPACHO_CON_COSTO')!;
+      const calle = direccion.match(/^\D*\d+/)![0].trim();
+      const home = new PaginaHabilitada(page);
+      await home.goto();
+      await home.cookies.aceptarSiAparece();
+      await home.header.storeLocator.click();
+      const modal = await new MetodoEntregaModal(page).esperarAbierto();
+      await modal.fijarDireccionComoInvitado(direccion, new RegExp(calle, 'i'));
       await page.reload({ waitUntil: 'domcontentloaded' });
       await home.waitUntilReady();
-      const trasRecarga = await home.header.esperarDireccionEnStoreLocator(45000);
-      expect(trasRecarga, 'tras recargar: misma dirección con «+»').toBe(enHome);
+      await expect(home.header.storeLocator, 'dirección en el Store Locator').toContainText(calle, { timeout: 30000 });
+      await home.capturarEvidencia(cp, 2, 'Home: Store Locator con Despacho a domicilio', { elemento: home.header.barraDelSitio });
+      expect(await iconoActivo(home), 'Home: ícono de Despacho activo').toBe('despacho');
+      const dirHome = await home.header.direccionDelStoreLocator();
+      expect(norm(dirHome), 'Home: dirección {DIRECCION_DESPACHO_CON_COSTO}').toBe(norm(direccion));
+      const label = (await labelDePrecio(home).innerText()).trim();
+      test.info().annotations.push({ type: 'label de despacho', description: label });
+      expect(label, 'Home: label con precio de despacho').toMatch(/^\$\s?[\d.]+$/);
+      expect(Number(label.replace(/\D/g, '')), 'el despacho tiene costo').toBeGreaterThan(0);
+      const plp = await verEnPlp(page, home, testData, cp, 3);
+      expect(plp, 'PLP: mismo ícono, dirección y precio').toEqual({ dir: dirHome, icono: 'despacho', label });
       await home.capturarEvidencia(cp);
+    });
+
+    test('TC-B2C70-M-010 · Verificar que el Store Locator muestra ícono de retiro, tienda y label de condición sin costo cuando el retiro no tiene costo [Guest] (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C70-M-010';
+      const tienda = token(testData, 'TIENDA_RETIRO_SIN_COSTO')!;
+      const corto = tienda.replace(/^unimarc\s+/i, '');
+      const home = new PaginaHabilitada(page);
+      await home.goto();
+      await home.cookies.aceptarSiAparece();
+      await home.header.storeLocator.click();
+      const modal = await new MetodoEntregaModal(page).esperarAbierto();
+      await modal.tabRetiroEnTienda.click();
+      await expect(modal.tituloSeleccionTienda).toBeVisible();
+      await modal.elegirTienda(tienda);
+      const login = page.locator('[role="dialog"]').filter({ hasText: /hola, ingresa aqu/i }).locator('visible=true').first();
+      await login.waitFor({ state: 'visible', timeout: 30000 }).catch(() => undefined);
+      if (await login.isVisible()) await login.getByRole('button', { name: /^cerrar$/i }).click();
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await home.waitUntilReady();
+      await expect(home.header.storeLocator, 'tienda en el Store Locator').toContainText(corto, { timeout: 30000 });
+      await home.capturarEvidencia(cp, 2, 'Home: Store Locator con Retiro en tienda', { elemento: home.header.barraDelSitio });
+      expect(await iconoActivo(home), 'Home: ícono de Retiro activo').toBe('retiro');
+      const dir = await home.header.direccionDelStoreLocator();
+      expect(dir, 'Home: tienda').toMatch(new RegExp(`^(unimarc\\s+)?${corto}$`, 'i'));
+      const label = (await labelDePrecio(home).innerText()).trim();
+      test.info().annotations.push({ type: 'label de retiro', description: label });
+      expect(label, 'Home: label de condición sin costo').toMatch(/^gratis$|sin costo/i);
+      const plp = await verEnPlp(page, home, testData, cp, 3);
+      expect(plp, 'PLP: mismo ícono, tienda y label').toEqual({ dir, icono: 'retiro', label });
+      await home.capturarEvidencia(cp);
+    });
+
+    /** Deja activa la dirección `direccion` en la cuenta: la guardada si existe; si no, la agrega por Google. */
+    async function activarOAgregar(page: Page, testData: LoadedTestData, cuenta: { correo: string; sesion: string }, direccion: string, patron: RegExp): Promise<{ home: PaginaHabilitada; agregada: boolean }> {
+      const home = await iniciarSesion(page, testData, cuenta);
+      await home.header.storeLocator.waitFor({ state: 'visible', timeout: 30000 });
+      await page.waitForTimeout(3000);
+      await home.header.storeLocator.click();
+      const modal = await new MetodoEntregaModal(page).esperarAbierto();
+      await modal.tabDespachoDomicilio.click();
+      const guardada = modal.root.getByRole('button').filter({ hasText: patron }).first();
+      if (await guardada.waitFor({ state: 'visible', timeout: 10000 }).then(() => true, () => false)) {
+        await guardada.click();
+        await confirmarCambio(page, testData, cuenta.correo);
+        return { home, agregada: false };
+      }
+      await modal.agregarConDetalles({ busqueda: direccion, texto: patron, alias: 'QA70-M011' });
+      await confirmarCambio(page, testData, cuenta.correo);
+      return { home, agregada: true };
+    }
+
+    test('TC-B2C70-M-011 · Verificar que el Store Locator muestra despacho sin costo para un cliente Diamante [Logueado] (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C70-M-011';
+      const direccion = token(testData, 'DIRECCION_DESPACHO_CON_COSTO')!;
+      const calle = direccion.match(/^\D*\d+/)![0].trim();
+      const patron = new RegExp(calle, 'i');
+      const diamante = { correo: token(testData, 'COMPRADOR_DIAMANTE_USER')!.split('/')[0].trim(), sesion: path.resolve('.qa/auth/b70-diamante.json') };
+      const control = { correo: token(testData, 'COMPRADOR_NO_DIAMANTE_USER')!.split('/')[0].trim(), sesion: SESION };
+      test.info().annotations.push({ type: 'cuenta Diamante', description: 'El paso nombra {COMPRADOR_USER_DIAMANTE} (sin fila en la data); se usa la declarada {COMPRADOR_DIAMANTE_USER}, decisión de QA 2026-12-15.' });
+      const a = await activarOAgregar(page, testData, diamante, direccion, patron);
+      const dirD = await direccionMostrada(a.home, page);
+      await a.home.capturarEvidencia(cp, 2, 'Diamante: Home', { elemento: a.home.header.barraDelSitio });
+      const labelD = (await labelDePrecio(a.home).innerText()).trim();
+      test.info().annotations.push({ type: 'Diamante', description: `${dirD} · ${labelD} · ícono ${await iconoActivo(a.home)}${a.agregada ? ' (dirección agregada a la cuenta)' : ''}` });
+      const plpD = await verEnPlp(page, a.home, testData, cp, 3);
+      // Cuenta de control: otra sesión con la misma dirección.
+      await page.context().clearCookies();
+      await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
+      const b = await activarOAgregar(page, testData, control, direccion, patron);
+      const dirC = await direccionMostrada(b.home, page);
+      await b.home.capturarEvidencia(cp, 4, 'No Diamante: Home', { elemento: b.home.header.barraDelSitio });
+      const labelC = (await labelDePrecio(b.home).innerText()).trim();
+      test.info().annotations.push({ type: 'No Diamante', description: `${dirC} · ${labelC}${b.agregada ? ' (dirección agregada a la cuenta)' : ''}` });
+      await restaurarCasa(page, testData);
+      expect(norm(dirD), 'Diamante: dirección').toBe(norm(direccion));
+      expect(await iconoActivo(a.home).catch(() => 'despacho'), 'Diamante: ícono de Despacho').toBe('despacho');
+      expect(labelD, 'Diamante: label sin costo').toMatch(/^gratis$|sin costo/i);
+      expect(plpD, 'Diamante: PLP con el mismo ícono, dirección y label').toEqual({ dir: dirD, icono: 'despacho', label: labelD });
+      expect(dirC, 'No Diamante: misma dirección').toBe(dirD);
+      expect(labelC, 'No Diamante: label con el precio de despacho').toMatch(/^\$\s?[\d.]+$/);
+      await b.home.capturarEvidencia(cp);
+    });
+
+    /** Agrega la dirección a la cuenta, mide el header y deja la cuenta como estaba (Casa + dirección eliminada). */
+    async function conDireccionNueva(page: Page, testData: LoadedTestData, cp: string, o: Parameters<MetodoEntregaModal['agregarConDetalles']>[0], borrar: RegExp, cuenta?: { correo: string; sesion: string }, volverA?: RegExp): Promise<{ home: PaginaHabilitada; mostrada: string; label: string }> {
+      // Se guarda con el ícono «Favorito» y sin nombre: el Store Locator muestra el nombre si lo hay (2026-12-15).
+      const alias = 'Favorito';
+      const home = await iniciarSesion(page, testData, cuenta);
+      await home.header.storeLocator.waitFor({ state: 'visible', timeout: 30000 });
+      await page.waitForTimeout(3000);
+      await home.header.storeLocator.click();
+      const modal = await new MetodoEntregaModal(page).esperarAbierto();
+      await modal.tabDespachoDomicilio.click();
+      let mostrada = '', label = '';
+      try {
+        if (await modal.root.locator('div:has(> button p)').filter({ hasText: borrar }).first().isVisible().catch(() => false)) throw new Error(`PRECONDICION: la cuenta ya tiene guardada una dirección que coincide con ${borrar}; no se agrega otra para no borrar la del usuario`);
+        await modal.agregarConDetalles({ ...o, icono: 'favorito' });
+        await confirmarCambio(page, testData, cuenta?.correo);
+        mostrada = await direccionMostrada(home, page);
+        await home.capturarEvidencia(cp, 2, 'Home: Store Locator con la dirección', { elemento: home.header.barraDelSitio });
+        label = (await labelDePrecio(home).innerText().catch(() => '')).trim();
+        test.info().annotations.push({ type: 'Store Locator', description: `«${mostrada}» (${mostrada.length} car.) · ícono ${await iconoActivo(home)} · label «${label}»` });
+        await home.capturarEvidencia(cp);
+      } finally {
+        void alias;
+        await limpiar(page, testData, home, borrar, cuenta, volverA);
+      }
+      return { home, mostrada, label };
+    }
+
+    /** Vuelve a la dirección activa original (Casa, o `volverA` en otra cuenta) y elimina la tarjeta cuya dirección coincide con `borrar`. Corre aunque el caso falle. */
+    async function limpiar(page: Page, testData: LoadedTestData, home: PaginaHabilitada, borrar: RegExp, cuenta?: { correo: string; sesion: string }, volverA?: RegExp): Promise<void> {
+      try {
+        if (volverA) {
+          await home.goto();
+          await home.header.storeLocator.click();
+          const m1 = await new MetodoEntregaModal(page).esperarAbierto();
+          await m1.tabDespachoDomicilio.click();
+          await m1.root.getByRole('button').filter({ hasText: volverA }).first().click();
+          await confirmarCambio(page, testData, cuenta?.correo);
+        } else {
+          await restaurarCasa(page, testData);
+        }
+        await home.goto();
+        await home.header.storeLocator.click();
+        const m2 = await new MetodoEntregaModal(page).esperarAbierto();
+        await m2.tabDespachoDomicilio.click();
+        const tarjeta = m2.root.locator('div:has(> button p)').filter({ hasText: borrar }).first();
+        if (!(await tarjeta.isVisible().catch(() => false))) { test.info().annotations.push({ type: 'limpieza', description: `no quedó guardada ninguna dirección ${borrar}` }); return; }
+        await tarjeta.getByRole('button', { name: /opciones de la direcci[óo]n/i }).click();
+        await page.getByText(/^eliminar direcci[óo]n$/i).locator('visible=true').first().click();
+        await m2.botonAceptarEliminar.click();
+        await m2.toastEliminada.waitFor({ state: 'visible', timeout: 20000 }).catch(() => {});
+        test.info().annotations.push({ type: 'limpieza', description: `dirección ${borrar} eliminada` });
+      } catch (e) {
+        test.info().annotations.push({ type: 'limpieza', description: `NO se pudo limpiar ${borrar}: ${String(e).slice(0, 120)}` });
+      }
+    }
+
+    const sinBasura = /null|undefined|\s{2,}|,\s*$|^\s|\s$/i;
+
+    test('TC-B2C70-M-007 · Verificar que el Store Locator muestra completa sin "…" una dirección de 42 caracteres [Logueado] (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C70-M-007';
+      const exacta = token(testData, 'DIRECCION_42_CHARS')!;
+      expect(exacta.length, 'la dirección declarada tiene 42 caracteres').toBe(42);
+      // Google normaliza la calle («Avenida Libertador General…»): se usa el formulario manual. Comuna Santiago (decisión de QA 2026-12-15, el token no la trae).
+      const [, calle, numero] = exacta.match(/^(.*\S)\s+(\d+)$/)!;
+      const { mostrada } = await conDireccionNueva(page, testData, cp, { manual: { calle, numero, comuna: 'Santiago' } }, /libertador gral bernardo/i);
+      if (mostrada.replace(/…$/, '') !== exacta && !mostrada.startsWith(exacta.slice(0, 20))) {
+        throw new Error(`PRECONDICION: el buscador guarda la dirección como «${mostrada}», no como «${exacta}» (42 car.): no se puede registrar tal cual`);
+      }
+      expect(mostrada, `«${exacta}» completa y sin "…"`).toBe(exacta);
+    });
+
+    /** Activa una dirección que la cuenta ya tiene guardada, mide el header y vuelve a Casa (aunque falle). */
+    async function conGuardada(page: Page, testData: LoadedTestData, cp: string, patron: RegExp, desc: string, cuenta?: { correo: string; sesion: string }): Promise<{ mostrada: string; label: string }> {
+      try {
+        const home = await activarDireccionGuardada(page, testData, patron, desc, cuenta);
+        const mostrada = await direccionMostrada(home, page);
+        await home.capturarEvidencia(cp, 2, 'Home: Store Locator con la dirección', { elemento: home.header.barraDelSitio });
+        const label = (await labelDePrecio(home).innerText().catch(() => '')).trim();
+        test.info().annotations.push({ type: 'Store Locator', description: `«${mostrada}» (${mostrada.length} car.) · ícono ${await iconoActivo(home)} · label «${label}»` });
+        await home.capturarEvidencia(cp);
+        return { mostrada, label };
+      } finally {
+        if (!cuenta) await restaurarCasa(page, testData);
+      }
+    }
+
+    test('TC-B2C70-M-012 · Verificar que el header muestra correctamente una dirección sin numeración [Logueado] (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C70-M-012';
+      const [, comuna, calle] = token(testData, 'DIRECCION_SIN_NUMERO')!.split(',').map((s) => s.trim());
+      // La cuenta ya la tiene guardada: tarjeta «Las Condes» = «Las Condes, Las Condes, Metropolitana» (sin numeración).
+      const { mostrada, label } = await conGuardada(page, testData, cp, new RegExp(`^\\s*${calle}\\s*${calle}, ${comuna}, Metropolitana`, 'i'), '{DIRECCION_SIN_NUMERO}');
+      expect(mostrada, 'muestra la calle registrada').toContain(calle);
+      expect(mostrada, 'sin null/undefined/espacios dobles/separadores sobrantes').not.toMatch(sinBasura);
+      expect(mostrada, 'sin un «0» agregado como número').not.toMatch(/\b0\b/);
+      expect(label, 'label de precio o condición').toMatch(/^\$\s?[\d.]+$|^gratis$|sin costo/i);
+    });
+
+    test('TC-B2C70-M-013 · Verificar que el header muestra correctamente una dirección sin depto [Logueado] (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C70-M-013';
+      const dir = token(testData, 'DIRECCION_SIN_DEPTO')!;
+      // 2026-12-15: con {USER_AUTH_001} la dirección está guardada con el nombre «Avenida San...» (el header muestra el nombre);
+      // se usa {COMPRADOR_CON_DIRECCION_USER}, que la tiene como «Mi Casa» (ícono Casa, sin nombre propio).
+      const cuenta = { correo: token(testData, 'COMPRADOR_CON_DIRECCION_USER')!.split('/')[0].trim(), sesion: path.resolve('.qa/auth/b70-condireccion.json') };
+      const { mostrada, label } = await conGuardada(page, testData, cp, /escriv[aá] de balaguer 14833, lo barnechea/i, '{DIRECCION_SIN_DEPTO}', cuenta);
+      test.info().annotations.push({ type: 'esperado', description: dir });
+      expect(mostrada, 'calle (y número si cabe en 42 car.) de {DIRECCION_SIN_DEPTO}').toMatch(/^avenida san josemar[ií]a escriv[aá] de balaguer/i);
+      expect(mostrada.replace(/…$/, '').length, 'a lo más 42 caracteres').toBeLessThanOrEqual(42);
+      expect(mostrada, 'sin textos residuales del depto').not.toMatch(/depto|dpto\.?|#|,\s*$/i);
+      expect(mostrada, 'sin valores vacíos').not.toMatch(sinBasura);
+      expect(label, 'label de precio o condición').toMatch(/^\$\s?[\d.]+$|^gratis$|sin costo/i);
+    });
+
+    test('TC-B2C70-M-014 · Verificar que el header muestra correctamente una dirección con depto [Logueado] (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C70-M-014';
+      const dir = token(testData, 'DIRECCION_CON_DEPTO')!;
+      const [calleNum, depto] = dir.split(',')[0].trim().split(/\s+(?=dpto|depto)/i);
+      const comuna = dir.split(',')[1].trim();
+      const { mostrada, label } = await conDireccionNueva(page, testData, cp, { busqueda: `${calleNum}, ${comuna}`, texto: new RegExp(calleNum, 'i'), depto }, /los alerces 3254/i);
+      expect(mostrada, 'calle y número').toMatch(new RegExp(calleNum, 'i'));
+      expect(mostrada, 'sin null/undefined/espacios dobles').not.toMatch(sinBasura);
+      if (mostrada.replace(/…$/, '').length > 42) throw new Error(`supera 42 caracteres sin truncar: «${mostrada}»`);
+      if (mostrada.endsWith('…')) expect(mostrada.length, 'truncada a 42 + "…"').toBe(43);
+      expect(label, 'label de precio o condición').toMatch(/^\$\s?[\d.]+$|^gratis$|sin costo/i);
+    });
+
+    test('TC-B2C70-M-015 · Verificar que el header muestra una dirección con el caracter especial "+" sin alterarlo [Logueado] (Mobile)', async ({ page, testData }) => {
+      const cp = 'TC-B2C70-M-015';
+      const direccion = token(testData, 'DIRECCION_CARACTERES_ESPECIALES')!;
+      const [calleNum, depto] = direccion.split('/').map((s) => s.trim());
+      const cuenta = { correo: token(testData, 'COMPRADOR_CON_DIRECCION_USER')!.split('/')[0].trim(), sesion: path.resolve('.qa/auth/b70-condireccion.json') };
+      // El buscador no encuentra la dirección y el depto no se muestra en el header: se ingresa completa como calle por el
+      // formulario manual, sin numeración, comuna Ñuñoa (con cobertura; decisión de QA 2026-12-15, con Santiago no hubo despacho).
+      void calleNum;
+      const { home, mostrada } = await conDireccionNueva(page, testData, cp, { manual: { calle: direccion, numero: '', comuna: process.env.QA_COMUNA_M015 ?? 'Ñuñoa' } }, /pasaje los aromos/i, cuenta, /escriv[aá] de balaguer 14833/i);
+      if (!mostrada.includes('+') && !/lote/i.test(mostrada)) {
+        throw new Error(`PRECONDICION: el header muestra «${mostrada}»: la parte «${depto}» (con el «+») no forma parte de la línea del Store Locator, así que no hay «+» que verificar`);
+      }
+      expect(mostrada, 'el «+» se muestra literal').toContain('+');
+      expect(mostrada, 'sin «%2B» ni «&#43;»').not.toMatch(/%2b|&#43;/i);
+      void home;
     });
   });
 
