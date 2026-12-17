@@ -7,6 +7,7 @@ import { DESKTOP, MOBILE } from './support/viewports';
 import { PaginaHabilitada } from './pages/PaginaHabilitada';
 import { PDPPage } from './pages/PDPPage';
 import { CarroPage } from './pages/CarroPage';
+import { CarroSecciones } from './pages/CarroSecciones';
 import { DatosEntregaPage, Metodo } from './pages/DatosEntregaPage';
 import { MetodoEntregaModal } from './pages/MetodoEntregaModal';
 import { AgotarseModal } from './pages/AgotarseModal';
@@ -27,11 +28,7 @@ import { capturarEvidencia } from './support/evidencia';
  * Retiro va primero y despacho después: la cuenta queda en retiro al terminar la exploración, y
  * así hay un cambio de método menos (un OTP menos).
  *
- * Quedan sin `test()`: 007, 008, 015, 018 ({SKU_STOCK_SOLO_TIENDA_A} en TBD); 009–011
- * ({JANIS_API_ENDPOINT} en TBD); 017 ({VENTANA_ESPERADA_POR_REGLA} en TBD); 012–014
- * ({DIRECCION_SIN_SLA} no tiene cobertura en DEV: da "Aún no llegamos", no "Sin horarios
- * disponibles"); M-016 (la "nueva dirección diferente" del paso 8 no está declarada en su Test data;
- * D-016 la declara como {DIRECCION_DESPACHO}).
+ * Queda sin `test()`: 017 ({VENTANA_ESPERADA_POR_REGLA} en TBD).
  */
 
 const SESION = path.resolve('.qa/auth/b189-user.json');
@@ -61,9 +58,11 @@ async function iniciarSesion(page: Page, testData: LoadedTestData): Promise<Pagi
   const home = await new PaginaHabilitada(page).goto();
   await home.cookies.aceptarSiAparece();
   const login = new LoginModal(page);
-  const conSesion = await home.header.saludo
-    .waitFor({ state: 'visible', timeout: 20000 })
-    .then(() => true, () => false);
+  // En Mobile el header logueado a veces muestra solo el avatar (iniciales), sin "Hola,": la sesión
+  // se decide por el saludo o por la ausencia de "Ingresa aquí".
+  await home.header.saludo.or(login.disparador).first().waitFor({ state: 'visible', timeout: 20000 }).catch(() => {});
+  const conSesion =
+    (await home.header.saludo.isVisible().catch(() => false)) || !(await login.disparador.isVisible().catch(() => false));
   if (!conSesion) {
     const desde = marcaOtp();
     await login.pedirCodigo(correo(testData));
@@ -121,16 +120,32 @@ async function asegurarMetodo(page: Page, testData: LoadedTestData, metodo: Meto
   await page.waitForTimeout(3000);
 }
 
+/** Abre /cart y cierra el drawer «Están de vuelta» si aparece (tapa el footer, que es el ready). */
+async function irAlCarro(page: Page): Promise<CarroPage> {
+  await page.goto('/cart', { waitUntil: 'domcontentloaded', timeout: 60000 });
+  const carro = new CarroPage(page);
+  await carro.cookies.aceptarSiAparece();
+  await new CarroSecciones(page).cerrarEstanDeVueltaSiEsta();
+  return carro.waitUntilReady();
+}
+
 /** Deja el carro con exactamente {SKU_VALID_001} × {UNIDADES_SOBRE_MINIMO}. */
 async function asegurarCarro(page: Page, testData: LoadedTestData): Promise<void> {
   const unidades = Number(token(testData, 'UNIDADES_SOBRE_MINIMO'));
-  let carro = await new CarroPage(page).goto();
+  const ficha = await new PDPPage(page).abrir(token(testData, 'SKU_VALID_001')!);
+  const nombre = (await ficha.nombreDelProducto.innerText()).trim().toLowerCase();
+  let carro = await irAlCarro(page);
   await expect(carro.carroVacio.or(carro.totalUnidades)).toBeVisible({ timeout: 30000 });
+  // Un producto de otra corrida (p. ej. uno que "volvió a estar disponible") cambia el carro del
+  // caso y suma unidades al contador: se vacía y se arma de nuevo.
+  if (!(await carro.carroVacio.isVisible()) && (await carro.productos()).some((p) => p.toLowerCase() !== nombre)) {
+    await carro.vaciar();
+  }
   if (await carro.carroVacio.isVisible()) {
     const pdp = await new PDPPage(page).abrir(token(testData, 'SKU_VALID_001')!);
     await pdp.agregarVisible.click();
     await expect(pdp.cantidadEnCarro).toBeVisible({ timeout: 15000 });
-    carro = await new CarroPage(page).goto();
+    carro = await irAlCarro(page);
     await expect(carro.totalUnidades).toBeVisible({ timeout: 30000 });
   }
   for (let i = 0; i < 30; i++) {
@@ -147,7 +162,7 @@ async function asegurarSkuStockEnCarro(page: Page, testData: LoadedTestData): Pr
   const sku = token(testData, 'SKU_STOCK_SOLO_TIENDA_A')!;
   const pdp = await new PDPPage(page).abrir(sku);
   const nombre = (await pdp.nombreDelProducto.innerText()).trim();
-  const carro = await new CarroPage(page).goto();
+  const carro = await irAlCarro(page);
   if ((await carro.productos()).some((p) => p.toLowerCase() === nombre.toLowerCase())) return nombre;
   const ficha = await new PDPPage(page).abrir(sku);
   await expect(ficha.agregarVisible, `Agregar ${sku} desde la PDP`).toBeVisible({ timeout: 20000 });
@@ -163,7 +178,7 @@ async function hastaMisEnvios(page: Page, testData: LoadedTestData, cp: string, 
   await asegurarCarro(page, testData);
   if (conSkuStock) await asegurarSkuStockEnCarro(page, testData);
 
-  const carro = await new CarroPage(page).goto();
+  const carro = await irAlCarro(page);
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
   await expect(carro.titulo).toBeVisible({ timeout: 30000 });
   await carro.capturarEvidencia(cp, 2, 'carro cargado');
@@ -203,6 +218,16 @@ async function estado(entrega: DatosEntregaPage) {
     subtotal: await limpio(entrega.subtotal),
     url: entrega.url,
   };
+}
+
+/** Las requests de {JANIS_API_ENDPOINT} ("POST <path>?… ; POST <path>?…"), comparadas por pathname. */
+function janis(testData: LoadedTestData): (url: URL) => boolean {
+  const rutas = token(testData, 'JANIS_API_ENDPOINT')!
+    .split(';')
+    .map((s) => s.trim().replace(/^[A-Z]+\s+/, '').split('?')[0])
+    .filter(Boolean);
+  if (!rutas.length) throw new Error('PRECONDICION_NO_DISPONIBLE: {JANIS_API_ENDPOINT} sin rutas');
+  return (url: URL) => rutas.includes(url.pathname);
 }
 
 /** Clic en ▾ y espera el drawer; devuelve el modal. */
@@ -348,7 +373,7 @@ test.describe('B2C-189 — Mis Envíos: cambiar dirección o tienda desde la tar
           if (n === '008') {
             await agotados.getByRole('button', { name: /^entendido$/i }).click();
             await expect(page).toHaveURL(/\/cart(?:\?|$)/, { timeout: 30000 });
-            const carro = await new CarroPage(page).goto();
+            const carro = await irAlCarro(page);
             const nombres = (await carro.productos()).map((x) => x.toLowerCase());
             expect(nombres.some((x) => x === nombreSku), 'el SKU no disponible fue retirado del carro').toBe(false);
             await carro.capturarEvidencia(cp);
@@ -389,7 +414,11 @@ test.describe('B2C-189 — Mis Envíos: cambiar dirección o tienda desde la tar
         const entrega = await hastaMisEnvios(page, testData, cp, 'despacho', true);
         const antes = await estado(entrega);
         await aplicarDireccionNueva(page, testData, entrega, 'DIRECCION_MISMA_TIENDA');
-        await expect(entrega.destino, 'la tarjeta muestra la nueva dirección').toContainText(token(testData, 'DIRECCION_MISMA_TIENDA')!.split(',')[0]);
+        // Google normaliza la abreviatura ("Gral." → "General"): se compara número y nombre de calle.
+        const nueva = token(testData, 'DIRECCION_MISMA_TIENDA')!.split(',')[0];
+        const numeroNueva = nueva.match(/\d+/)![0];
+        const calle = nueva.replace(/\d+/, '').trim().split(/\s+/).pop()!;
+        await expect(entrega.destino, 'la tarjeta muestra la nueva dirección').toHaveText(new RegExp(`${escapar(calle)}\\s+${numeroNueva}`, 'i'), { timeout: 15000 });
         await expect(entrega.horariosSeleccionados, 'se mantiene una ventana seleccionada').toHaveCount(1, { timeout: 30000 });
         expect(await estado(entrega)).toMatchObject({ subtotal: antes.subtotal });
         await expect(page.getByRole('dialog').filter({ hasText: /se agotaron|productos no disponibles/i })).toBeHidden();
@@ -417,6 +446,75 @@ test.describe('B2C-189 — Mis Envíos: cambiar dirección o tienda desde la tar
         await capturarEvidencia(agotados, cp, 9, 'flujo de productos no disponibles');
         await entrega.capturarEvidencia(cp);
       });
+    });
+  }
+
+  // 009–011: el bloqueo de DevTools del TC se reproduce con page.route sobre {JANIS_API_ENDPOINT}
+  // (/schedule y /window), activado después de confirmar la dirección y antes del OTP. En WebKit el
+  // service worker de PWA Kit saltea page.route: se bloquea (knowledge checkout-datos-entrega).
+  for (const [ff, vp, sufijo, L] of [
+    ['Desktop 1440x900', DESKTOP, 'Desktop', 'D'],
+    ['Mobile 390x844', MOBILE, 'Mobile', 'M'],
+  ] as const) {
+    test.describe(`${ff} · error ME-034 tras cambiar la dirección`, () => {
+      test.use({ ...vp, serviceWorkers: 'block' });
+
+      for (const n of ['009', '010', '011'] as const) {
+        const que = n === '009' ? 'muestra el error ME-034' : n === '010' ? 'Reintentar vuelve a consultar las ventanas' : 'Volver al inicio redirige al Home';
+        test(`TC-B2C189-${L}-${n} · Si falla el servicio de ventanas tras el cambio, ${que} [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+          const cp = `TC-B2C189-${L}-${n}`;
+          const entrega = await hastaMisEnvios(page, testData, cp, 'despacho');
+          const bloqueadas = janis(testData);
+
+          // Pasos 5–7: ▾ → Store Locator → {DIRECCION_OTRA_TIENDA} confirmada.
+          const direccion = token(testData, 'DIRECCION_OTRA_TIENDA')!;
+          const numero = direccion.match(/\d+/)![0];
+          const comuna = direccion.split(',').pop()!.trim();
+          const modal = await abrirStoreLocator(page, entrega);
+          await modal.agregarDireccion(direccion, new RegExp(`${numero}[\\s\\S]*${escapar(comuna)}`, 'i'));
+          await modal.capturarModal(cp, 7, 'dirección nueva confirmada', page);
+
+          // Bloqueo de la request, después de confirmar la dirección (precondición del TC). En Mobile
+          // "Confirmar" sigue procesando (spinner) al volver de agregarDireccion y consulta /schedule:
+          // se espera a que termine (aviso "podrían agotarse" u OTP) antes de bloquear.
+          await new AgotarseModal(page).root
+            .or(new MetodoEntregaModal(page).modalOtp)
+            .first()
+            .waitFor({ state: 'visible', timeout: 45000 })
+            .catch(() => {});
+          let cortadas = 0;
+          await page.route(bloqueadas, (r) => { cortadas++; return r.abort(); });
+
+          // Paso 8: OTP. Paso 9: loader → pantalla de error.
+          await confirmarCambio(page, testData);
+          await expect(entrega.tituloError, '"Ups, algo salió mal"').toBeVisible({ timeout: 60000 });
+          expect(cortadas, 'la consulta de ventanas se cortó').toBeGreaterThan(0);
+          await expect(entrega.codigoError, 'código ME-034').toHaveText(/^error: me-034$/i);
+          await expect(entrega.botonReintentar, 'botón Reintentar').toBeVisible();
+          await expect(entrega.botonVolverAlInicio, 'botón Volver al inicio').toBeVisible();
+          await entrega.capturarEvidencia(cp, 9, 'pantalla de error ME-034');
+
+          if (n === '010') {
+            // Paso 10: se quita el bloqueo. Paso 11: Reintentar.
+            await page.unroute(bloqueadas);
+            const consulta = page.waitForRequest((r) => bloqueadas(new URL(r.url())), { timeout: 30000 });
+            await entrega.botonReintentar.click();
+            await consulta;
+            await expect(entrega.codigoError, 'el error desaparece').toBeHidden({ timeout: 30000 });
+            await expect(entrega.horariosSeleccionados, 'una ventana seleccionada por defecto').toHaveCount(1, { timeout: 30000 });
+            await expect(entrega.destino, 'Mis Envíos muestra la nueva dirección').toContainText(numero, { timeout: 15000 });
+            await entrega.capturarEvidencia(cp, 11, 'Mis Envíos tras Reintentar');
+          } else if (n === '011') {
+            await page.unroute(bloqueadas);
+            await entrega.botonVolverAlInicio.click();
+            await page.waitForURL((u) => u.pathname === '/' || u.pathname === '', { timeout: 30000 });
+            const home = new PaginaHabilitada(page);
+            await expect(home.header.storeLocator, 'Home cargado').toBeVisible({ timeout: 30000 });
+            await home.capturarEvidencia(cp, 10, 'Home tras Volver al inicio');
+          }
+          await capturarEvidencia(page, cp);
+        });
+      }
     });
   }
 

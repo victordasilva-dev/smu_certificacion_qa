@@ -70,6 +70,11 @@
     {
       "url": "/mobify/proxy/api/custom/smu-delivery/v1/organizations/f_ecom_bmkg_dev/schedule?siteId=Unimarc",
       "when": "carga de días/horarios"
+    },
+    {
+      "method": "POST",
+      "url": "/mobify/proxy/api/custom/smu-delivery/v1/organizations/f_ecom_bmkg_dev/window?siteId=Unimarc",
+      "when": "al elegir otro horario (= {JANIS_API_ENDPOINT}, 2a entrada)"
     }
   ],
   "waits": {
@@ -99,8 +104,20 @@
     "2026-12-11 (B2C-190 WEB): tercero — alta: CTA «Guardar datos de tercero» → POST smu-otp/v1/.../request {purpose:'recipient', identifier:<correo comprador>} → «Autenticación requerida» (6 dígitos, se envía solo al completar, sin «Continuar») → POST smu-otp/v1/.../recipient. Edición y «Lo recibiré yo»: PATCH shopper-baskets/v2/.../baskets/<id>/shipments/me (c_recipient*), sin OTP. {TERCERO_API_ENDPOINT} guarda ambos separados por « ; ».",
     "2026-12-11: resumen del tercero en Mis Envíos: «Recibirá mi compra: <Nombre Apellido> / +569 <tel>» + «Editar». Toasts: «Los datos de quien recibirá tu compra se guardaron correctamente.» / «Los datos fueron eliminados correctamente». Errores: «…Error: ME-038» (alta) y «No pudimos actualizar los datos de quién recibirá tu compra…» (ME-039/040).",
     "2026-12-11: en WebKit (Mobile) page.route NO intercepta las requests del tercero (las hace el service worker de PWA Kit): usar test.use({ serviceWorkers: 'block' }) para simular errores.",
-    "2026-12-11: {SKU_VALID_001} Colun 1 L cuesta $1.350 → {UNIDADES_SOBRE_MINIMO} pasó a 15 para superar $20.000. Cuenta OneClick (vhchirinos+oneclick, «Tony»): tarjetas …6623 (Visa Banco de Chile, = {TARJETA_ONECLICK_001}) y …1122; dirección guardada «Mi Casa — Calle Uno 23». Pago OK → /checkout/confirmation/UN-000006xx («¡Gracias Tony!»)."
+    "2026-12-11: {SKU_VALID_001} Colun 1 L cuesta $1.350 → {UNIDADES_SOBRE_MINIMO} pasó a 15 para superar $20.000. Cuenta OneClick (vhchirinos+oneclick, «Tony»): tarjetas …6623 (Visa Banco de Chile, = {TARJETA_ONECLICK_001}) y …1122; dirección guardada «Mi Casa — Calle Uno 23». Pago OK → /checkout/confirmation/UN-000006xx («¡Gracias Tony!»).",
+    "2026-12-16 (B2C-147): /schedule responde {outcome, mode, express, currentId, recommendedId, days[{date, available, windows[{id,start,end(UTC),cost,available}]}]}; body vacio (usa el basket). En DEV express: null y todas las ventanas available:true en las 7 direcciones guardadas de {USER_AUTH_001} -> sin data para Express ni ventana sin capacidad.",
+    "2026-12-16: guardar ventana = POST smu-delivery/v1/.../window?siteId=Unimarc {windowId,cost}. Con 503: toast ME-035 (role=status, boton 'Cerrar el aviso') que persiste >50 s; horarios y card vuelven a la ventana confirmada.",
+    "2026-12-16: /schedule abortado -> pantalla ME-034 (kiwis, 'Ups, algo salió mal', 'Volver al inicio', 'Reintentar'); la imagen no tiene nombre accesible: ubicarla con 'main img'. En WebKit bloquear serviceWorkers para que page.route corte la request.",
+    "2026-12-16: Store Locator: la direccion activa sale arriba ('Dirección de despacho') y NO en 'Direcciones guardadas'. «Otra Casa» = Camino La Fuente, Las Condes -> tarjeta 'Camino La Fuente S/N, Las Condes, Metropolitana'. Cambiar de direccion guardada con carro no pidio OTP.",
+    "2026-12-16: {SKU_UNIPAY_001} 661945 muestra $4.750 / $3.167 Unipay, pero Mis Envios no aplica el descuento en 'Subtotal con Unipay' (bugs B2C-1455 Desktop, B2C-1752 Mobile).",
+    "2026-12-17 (B2C-189 009-011): ME-034 tras cambiar la dirección desde Mis Envíos: page.route abort sobre /schedule y /window ({JANIS_API_ENDPOINT}) con serviceWorkers:'block'. Activar el bloqueo DESPUÉS de que aparezca «Algunos productos podrían agotarse» u OTP: en Mobile 'Confirmar' del Store Locator sigue con spinner y consulta /schedule; bloquear antes revierte el cambio en silencio (vuelve a Calle Uno 23 sin OTP).",
+    "2026-12-17: tras Reintentar con la request restablecida Mis Envíos muestra la dirección nueva normalizada por Google ('Avenida Las Condes 14791, Las Condes') con 12:00-15:00 seleccionada. Volver al inicio -> '/'.",
+    "2026-12-17: en Mobile el header logueado puede mostrar solo el avatar (iniciales 'KP') sin 'Hola,': detectar sesión por ausencia de 'Ingresa aquí'.",
+    "2026-12-17: el carro de {USER_AUTH_001} trae a veces 'Salchicha tradicional San Jorge 20 un 1 Kg' (restock de B2C-46) y abre el drawer «Están de vuelta» que deja el footer aria-hidden: cerrar con sf-restock-confirm y vaciar si hay productos ajenos al caso.",
+    "2026-12-17 data: {DIRECCION_MISMA_TIENDA} 'Gral. José Artigas 3250, Ñuñoa' (Google: 'General José Artigas 3250, Santiago') deja 674797 Quix en «Se agotaron» -> no es la misma tienda que Calle Uno 23. {DIRECCION_SIN_SLA} Maipú 1072 SÍ tiene ventanas en DEV. Con retiro Unimarc Las Condes, 674797 se agrega desde la PDP pero el carro lo quita al cargar.",
+    "2026-12-17 (B2C-148 003/006): ME-035 también con abort (bloqueo de DevTools) de POST /window, en despacho y en retiro, Desktop y Mobile; el texto dice 'fecha de entrega' también en retiro. Persiste >10 s y se cierra con la X (.chakra-toast 'Cerrar el aviso'). En Mobile el toast sale arriba.",
+    "2026-12-17: el buscador de tiendas del modal de retiro lista 'Las Condes' (sin 'Unimarc'); la tarjeta de Mis Envíos también. Comparar sin la marca."
   ],
   "history": [],
-  "last_updated": "2026-12-11T21:00:00Z"
+  "last_updated": "2026-12-16"
 }

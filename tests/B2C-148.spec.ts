@@ -7,6 +7,7 @@ import { DESKTOP, MOBILE } from './support/viewports';
 import { PaginaHabilitada } from './pages/PaginaHabilitada';
 import { PDPPage } from './pages/PDPPage';
 import { CarroPage } from './pages/CarroPage';
+import { CarroSecciones } from './pages/CarroSecciones';
 import { DatosEntregaPage, Metodo, pesos } from './pages/DatosEntregaPage';
 import { MetodoEntregaModal } from './pages/MetodoEntregaModal';
 import { AgotarseModal } from './pages/AgotarseModal';
@@ -24,7 +25,7 @@ import { esperarOtp, marcaOtp } from './support/otp';
  * La sesión se guarda en `.qa/auth/b148-user.json` (no se commitea) y se reutiliza entre casos y
  * motores; si venció, se vuelve a entrar con correo + OTP.
  *
- * Quedan sin `test()`: D/M-003 y 006, {VENTANA_API_ENDPOINT} en TBD en el Excel de data.
+ * D/M-003 y 006: el bloqueo de DevTools de {VENTANA_API_ENDPOINT} se reproduce con page.route (abort).
  */
 
 const SESION = path.resolve('.qa/auth/b148-user.json');
@@ -52,9 +53,10 @@ async function iniciarSesion(page: Page, testData: LoadedTestData): Promise<Pagi
   const home = await new PaginaHabilitada(page).goto();
   await home.cookies.aceptarSiAparece();
   const login = new LoginModal(page);
-  const conSesion = await home.header.saludo
-    .waitFor({ state: 'visible', timeout: 20000 })
-    .then(() => true, () => false);
+  // En Mobile el header logueado a veces muestra solo el avatar (iniciales), sin "Hola,".
+  await home.header.saludo.or(login.disparador).first().waitFor({ state: 'visible', timeout: 20000 }).catch(() => {});
+  const conSesion =
+    (await home.header.saludo.isVisible().catch(() => false)) || !(await login.disparador.isVisible().catch(() => false));
   if (!conSesion) {
     const desde = marcaOtp();
     await login.pedirCodigo(correo(testData));
@@ -89,7 +91,7 @@ async function asegurarMetodo(page: Page, testData: LoadedTestData, metodo: Meto
   const etiqueta = metodo === 'despacho' ? /enviaremos tu compra a/i : /retira tu compra en/i;
   const ok =
     etiqueta.test((await entrega.etiquetaDestino.textContent().catch(() => '')) ?? '') &&
-    ((await entrega.destino.textContent().catch(() => '')) ?? '').toLowerCase().includes(destino.toLowerCase());
+    ((await entrega.destino.textContent().catch(() => '')) ?? '').toLowerCase().includes(destino.replace(/^unimarc\s+/i, '').toLowerCase());
   if (ok) return;
 
   const home = await new PaginaHabilitada(page).goto();
@@ -102,10 +104,28 @@ async function asegurarMetodo(page: Page, testData: LoadedTestData, metodo: Meto
     await modal.tabRetiroEnTienda.click();
     // El buscador no encuentra el nombre completo "Unimarc Las Condes": se busca sin la marca y se elige el exacto.
     await modal.campoBuscarTienda.fill(destino.replace(/^unimarc\s+/i, ''));
-    await modal.root.getByText(destino, { exact: true }).first().click();
+    // La lista muestra la tienda con o sin la marca ("Las Condes" desde 2026-12-17).
+    const sinMarca = destino.replace(/^unimarc\s+/i, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    await modal.root.getByText(new RegExp(`^(unimarc\\s+)?${sinMarca}$`, 'i')).first().click();
     await modal.root.getByRole('button', { name: /^confirmar tienda$/i }).click();
   }
   await confirmarCambio(page, testData);
+}
+
+/** Abre /cart y cierra el drawer «Están de vuelta» si aparece (tapa el footer, que es el ready). */
+async function irAlCarro(page: Page): Promise<CarroPage> {
+  await page.goto('/cart', { waitUntil: 'domcontentloaded', timeout: 60000 });
+  const carro = new CarroPage(page);
+  await carro.cookies.aceptarSiAparece();
+  await new CarroSecciones(page).cerrarEstanDeVueltaSiEsta();
+  return carro.waitUntilReady();
+}
+
+/** {VENTANA_API_ENDPOINT} ("*://<host>/<path>?siteId=…"): compara por pathname. */
+function ventanaApi(testData: LoadedTestData): (url: URL) => boolean {
+  const ruta = token(testData, 'VENTANA_API_ENDPOINT')!.replace(/^\*?:?\/\/[^/]+/, '').split('?')[0];
+  if (!ruta.startsWith('/')) throw new Error('PRECONDICION_NO_DISPONIBLE: {VENTANA_API_ENDPOINT} sin ruta');
+  return (url: URL) => url.pathname === ruta;
 }
 
 /**
@@ -114,13 +134,20 @@ async function asegurarMetodo(page: Page, testData: LoadedTestData, metodo: Meto
  */
 async function asegurarCarro(page: Page, testData: LoadedTestData): Promise<void> {
   const unidades = Number(token(testData, 'UNIDADES_SOBRE_MINIMO'));
-  let carro = await new CarroPage(page).goto();
+  const ficha = await new PDPPage(page).abrir(token(testData, 'SKU_VALID_001')!);
+  const nombre = (await ficha.nombreDelProducto.innerText()).trim().toLowerCase();
+  let carro = await irAlCarro(page);
   await expect(carro.carroVacio.or(carro.totalUnidades)).toBeVisible({ timeout: 30000 });
+  // Un producto de otra corrida (p. ej. uno que "volvió a estar disponible") suma unidades al
+  // contador y cambia el subtotal: se vacía y se arma de nuevo.
+  if (!(await carro.carroVacio.isVisible()) && (await carro.productos()).some((p) => p.toLowerCase() !== nombre)) {
+    await carro.vaciar();
+  }
   if (await carro.carroVacio.isVisible()) {
     const pdp = await new PDPPage(page).abrir(token(testData, 'SKU_VALID_001')!);
     await pdp.agregarVisible.click();
     await expect(pdp.cantidadEnCarro).toBeVisible({ timeout: 15000 });
-    carro = await new CarroPage(page).goto();
+    carro = await irAlCarro(page);
     await expect(carro.totalUnidades).toBeVisible({ timeout: 30000 });
   }
   for (let i = 0; i < 30; i++) {
@@ -138,7 +165,7 @@ async function hastaDatosDeEntrega(page: Page, testData: LoadedTestData, cp: str
   await asegurarMetodo(page, testData, metodo);
   await asegurarCarro(page, testData);
 
-  const carro = await new CarroPage(page).goto();
+  const carro = await irAlCarro(page);
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
   await expect(carro.titulo).toBeVisible({ timeout: 30000 });
   await expect(carro.totalUnidades).toHaveText(new RegExp(`^${token(testData, 'UNIDADES_SOBRE_MINIMO')} unidades$`));
@@ -246,6 +273,48 @@ test.describe('B2C-148 — Datos de entrega: cambio de fecha y horario', () => {
           expect(huboLoader, 'loader sobre el selector de ventana').toBe(true);
         });
       }
+
+      // 003 / 006: error al guardar la ventana. El bloqueo de DevTools se hace con page.route
+      // (abort); en WebKit el service worker de PWA Kit saltea page.route, así que se bloquea.
+      test.describe('error al guardar el horario', () => {
+        test.use({ serviceWorkers: 'block' });
+
+        for (const [metodo, n] of [['despacho', '003'], ['retiro', '006']] as const) {
+          test(`TC-B2C148-${L}-${n} · En ${metodo} un error al guardar el horario muestra ME-035 y conserva la ventana [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+            const cp = `TC-B2C148-${L}-${n}`;
+            const { entrega } = await hastaDatosDeEntrega(page, testData, cp, metodo);
+            await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+            const previa = ((await entrega.horariosSeleccionados.innerText()) ?? '').replace(/\s+/g, ' ').trim();
+            const resumenPrevio = ((await entrega.fechaResumen(metodo).innerText()) ?? '').trim();
+
+            const bloqueada = ventanaApi(testData);
+            let cortadas = 0;
+            await page.route(bloqueada, (r) => { cortadas++; return r.abort(); });
+
+            // Paso 5: otro horario disponible.
+            const otro = entrega.otroHorario;
+            const elegido = ((await otro.innerText()) ?? '').replace(/\s+/g, ' ').trim();
+            await otro.click();
+
+            const toast = entrega.toast(/ME-035/);
+            await expect(toast, 'toast de error ME-035').toBeVisible({ timeout: 30000 });
+            expect(cortadas, 'el guardado de la ventana se cortó').toBeGreaterThan(0);
+            await expect(toast).toHaveText(/^lo sentimos, no pudimos cambiar tu fecha de entrega\. int[ée]ntalo nuevamente\. error: me-035$/i);
+            await entrega.capturarEvidencia(cp, 5, `toast ME-035 tras elegir ${elegido}`);
+            await expect(entrega.fechaResumen(metodo), `"Fecha de ${metodo === 'despacho' ? 'entrega' : 'retiro'}" mantiene la ventana anterior`).toHaveText(resumenPrevio);
+            await expect(entrega.horariosSeleccionados, 'el selector vuelve a la ventana anterior').toHaveText(new RegExp(`^${previa.split(' ')[0]}`), { timeout: 15000 });
+
+            // "hasta cerrarlo con la X": sigue visible pasado el tiempo de un toast normal (~4 s).
+            await page.waitForTimeout(10000);
+            await expect(toast, 'el toast persiste hasta cerrarlo').toBeVisible();
+            await entrega.capturarEvidencia(cp, 6, 'el toast sigue visible a los 10 s');
+            await entrega.cerrarToast(/ME-035/).click();
+            await expect(toast, 'el toast se cierra con la X').toBeHidden({ timeout: 10000 });
+            await expect(entrega.fechaResumen(metodo)).toHaveText(resumenPrevio);
+            await entrega.capturarEvidencia(cp);
+          });
+        }
+      });
     });
   }
 });

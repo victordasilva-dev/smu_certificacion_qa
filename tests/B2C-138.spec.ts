@@ -17,9 +17,8 @@ import { MetodoEntregaModal } from './pages/MetodoEntregaModal';
  * los marca `cuenta_no_declarada`, pero la rama invitado no usa cuenta). Quedan sin `test()`:
  * Los logueados (D/M-002, D/M-005 y el paso 4 de M-003) usan {COMPRADOR_SIN_DIRECCION_USER}, por correo
  * + OTP; la sesión queda en `.qa/auth/b138-sin-direccion.json` para no pedir un OTP por caso.
- * - D/M-010 y 011: como invitado el modal se abre sin pedir nada a la red (no hay request que
- *   hacer fallar) y la fila no declara qué llamada simular. Sin red, el sitio entra en modo
- *   "navegando sin conexión" y el modal ni se abre.
+ * - D/M-010 y 011 (declarados 2026-12-17): con {COMPRADOR_SIN_DIRECCION_USER} logueado, el drawer pide el
+ *   customer ({STORE_LOCATOR_CUSTOMER_API_ENDPOINT}) al abrirse; ese GET con 500 es el error de carga.
  */
 
 /** El Store Locator del header en estado "sin método": ícono, texto y V (como B2C-70). */
@@ -70,7 +69,10 @@ async function iniciarSesion(page: Page, testData: LoadedTestData): Promise<Pagi
   const home = await new PaginaHabilitada(page).goto();
   await home.cookies.aceptarSiAparece();
   const login = new LoginModal(page);
-  const conSesion = await home.header.saludo.waitFor({ state: 'visible', timeout: 20000 }).then(() => true, () => false);
+  // En Mobile el header logueado a veces muestra solo el avatar (iniciales), sin "Hola,".
+  await home.header.saludo.or(login.disparador).first().waitFor({ state: 'visible', timeout: 20000 }).catch(() => {});
+  const conSesion =
+    (await home.header.saludo.isVisible().catch(() => false)) || !(await login.disparador.isVisible().catch(() => false));
   if (!conSesion) {
     const desde = marcaOtp();
     await login.pedirCodigo(correo);
@@ -94,7 +96,7 @@ async function iniciarSesion(page: Page, testData: LoadedTestData): Promise<Pagi
     }
   }
   await login.descartarPasskey();
-  await expect(home.header.saludo, 'sesión iniciada').toBeVisible({ timeout: 30000 });
+  await expect(login.disparador.first(), 'sesión iniciada (sin «Ingresa aquí»)').toBeHidden({ timeout: 30000 });
   fs.mkdirSync(path.dirname(SESION), { recursive: true });
   await page.context().storageState({ path: SESION });
   return home;
@@ -303,6 +305,75 @@ test.describe('B2C-138 — Store Locator sin método de entrega', () => {
         await sinMetodoEn(home, 'Home', cp, L === 'D' ? 3 : 6);
         await headerSinCambios(page, home);
         await home.capturarEvidencia(cp);
+      });
+
+      // 010 / 011: con sesión, el drawer pide el customer ({STORE_LOCATOR_CUSTOMER_API_ENDPOINT}) al
+      // abrirse; ese GET respondiendo 500 es el "error al cargar el modal". En WebKit el service worker
+      // saltea page.route, así que se bloquea.
+      test.describe('error al cargar el modal', () => {
+        test.use({ serviceWorkers: 'block' });
+
+        for (const n of ['010', '011'] as const) {
+          const titulo = n === '010'
+            ? 'Error al cargar el modal: pantalla de error interna con «Reintentar» y «Volver al Inicio»'
+            : '«Reintentar» en la pantalla de error recarga el modal del Store Locator';
+          test(`TC-B2C138-${L}-${n} · ${titulo} [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+            const cp = `TC-B2C138-${L}-${n}`;
+            const ruta = token(testData, 'STORE_LOCATOR_CUSTOMER_API_ENDPOINT')!.replace(/^[A-Z]+\s+/, '').split('?')[0];
+            const patron = new RegExp('^' + ruta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('\\{id\\}', '[^/]+') + '$');
+            const esCustomer = (r: import('@playwright/test').Request) => r.method() === 'GET' && patron.test(new URL(r.url()).pathname);
+
+            const home = await iniciarSesion(page, testData);
+            await expect(home.header.storeLocator).toContainText(/elige una forma de entrega/i, { timeout: 30000 });
+            await home.capturarEvidencia(cp, 0, 'header sin método de entrega');
+
+            // Solo falla la carga del modal: la primera lectura del customer DESPUÉS del clic. Cortarlas
+            // todas tumba también la página de fondo ("No logramos cargar la información mi cuenta", MC094)
+            // y el header, que el TC no pide (2026-12-17).
+            await page.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {});
+            let fallidas = 0;
+            const coincide = (u: URL) => patron.test(u.pathname);
+            await page.route(coincide, (r) =>
+              r.request().method() === 'GET' && fallidas === 0
+                ? (fallidas++, r.fulfill({ status: 500, contentType: 'application/json', body: '{"fault":"forzado"}' }))
+                : r.continue());
+
+            // Pasos 1–3 — el modal se abre y muestra la pantalla de error.
+            await home.header.storeLocator.click();
+            const modal = new MetodoEntregaModal(page);
+            await expect(modal.tituloError, 'pantalla de error dentro del modal').toBeVisible({ timeout: 30000 });
+            expect(fallidas, 'se simuló el error al cargar el customer').toBeGreaterThan(0);
+            await expect(modal.root, 'el modal sigue abierto').toBeVisible();
+            await expect(modal.botonReintentar, '«Reintentar»').toBeVisible();
+            await expect(modal.botonVolverAlInicio, '«Volver al Inicio»').toBeVisible();
+            await modal.capturarModal(cp, 3, 'pantalla de error dentro del modal', page);
+
+            if (n === '010') {
+              // Paso 4 — el header no cambió. Paso 5 — «Volver al Inicio» lleva al Home.
+              // Con el modal abierto el resto de la página queda aria-hidden: se lee el texto del header en el DOM.
+              const textoHeader = await page.locator('header').first().evaluate((h) => (h as HTMLElement).innerText);
+              expect(textoHeader, 'header sin cambios: «Elige una forma de entrega»').toMatch(/elige una forma de entrega/i);
+              await page.unroute(coincide);
+              await modal.botonVolverAlInicio.click();
+              await page.waitForURL((u) => u.pathname === '/' || u.pathname === '', { timeout: 30000 });
+              await expect(modal.root, 'el modal se cierra al volver al inicio').toBeHidden({ timeout: 15000 });
+              await expect(home.header.storeLocator).toContainText(/elige una forma de entrega/i);
+              await home.capturarEvidencia(cp, 5, 'Home tras «Volver al Inicio»');
+            } else {
+              // Pasos 1–3 — con el servicio restablecido, «Reintentar» vuelve a cargar el modal.
+              await page.unroute(coincide);
+              const recarga = page.waitForRequest(esCustomer, { timeout: 30000 });
+              await modal.botonReintentar.click();
+              await recarga;
+              await expect(modal.tituloError, 'la pantalla de error desaparece').toBeHidden({ timeout: 30000 });
+              await expect(modal.tabDespachoDomicilio, 'tab Despacho a domicilio').toBeVisible({ timeout: 30000 });
+              await expect(modal.tabRetiroEnTienda, 'tab Retiro en tienda').toBeVisible();
+              await expect(modal.root.getByText(/a[uú]n no tienes direcciones guardadas/i).first(), 'mensaje sin direcciones').toBeVisible();
+              await modal.capturarModal(cp, 3, 'modal recargado tras «Reintentar»', page);
+            }
+            await home.capturarEvidencia(cp);
+          });
+        }
       });
     });
   }

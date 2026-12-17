@@ -1,6 +1,6 @@
 {
   "flow": "plp-categoria",
-  "last_updated": "2026-11-30",
+  "last_updated": "2026-12-16",
   "version": 3,
   "description": "Listado de productos por categoria (PLP) N1/N2/N3: breadcrumb, titulo + contador, control de orden, modal de filtros, pildoras de subcategoria, grilla y estados de error.",
   "source": {
@@ -141,7 +141,8 @@
     "Script .qa/run/invalidar-bm.sh: invalida la page cache de Unimarc (sesion playwright-cli b2c35-bm ya logueada) y la CDN de MRT.",
     "B2C-35 (2026-12-13): PLPs con ≤50 productos en DEV: carnes_cerdo 16 ({PLP_URL_HASTA_50}), despensa_coctel-y-snacks_papas-fritas 15, quesos-y-fiambres_quesos 7, carnes_cerdo_chuleta 4. Sin pedidos offset>0 ni indicador «…» (aria-label 'Cargando más productos') al seguir haciendo scroll.",
     "Los productos QA sin foto rinden la imagen como enlace .html con texto 'Imagen no disponible': contar productos por href distinto (productosEnLaGrilla().distintos), no por enlaces con texto.",
-    "En Mobile, scrollTo(fondo) termina en el footer: para evidenciar el final de la grilla hay que volver al último producto antes de capturar."
+    "En Mobile, scrollTo(fondo) termina en el footer: para evidenciar el final de la grilla hay que volver al último producto antes de capturar.",
+    "2026-12-16 (re-test B2C-1641): la API custom smu-plp sponsored-blocks ya limita a 4 bloques por tipo; con 5 banners en c_plpCarnesCerdo devuelve 4 y la PLP muestra 1 arriba + 3 en grilla. La precondición del test() TC-B2C35-D-021 (leer 5 bloques desde la API) ya no puede cumplirse: verificar la config en BM y contar en la PLP. Valor original de la preferencia: 1 banner bottom + 2 carousel-products middle."
   ],
   "page_objects": {
     "exists": true,

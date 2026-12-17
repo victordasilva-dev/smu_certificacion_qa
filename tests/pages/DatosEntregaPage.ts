@@ -180,6 +180,46 @@ export class DatosEntregaPage extends BasePage {
   toast(texto: RegExp): Locator {
     return this.page.getByRole('status').filter({ hasText: texto }).first();
   }
+
+  /** La × del toast ("Cerrar el aviso"). */
+  cerrarToast(texto: RegExp): Locator {
+    return this.page.locator('.chakra-toast').filter({ hasText: texto }).first().getByRole('button', { name: /cerrar el aviso|close/i });
+  }
+
+  // --- Error al cargar los métodos de entrega (ME-034, B2C-147) ------------------------------
+  // Con la consulta de ventanas (`POST …/smu-delivery/…/schedule`) caída, /checkout/entrega pinta
+  // en lugar de la página: imagen (kiwis), "Ups, algo salió mal", "No logramos cargar la
+  // información de los métodos de entrega. Intenta otra vez.", "Error: ME-034" y dos botones.
+
+  get tituloError(): Locator {
+    return this.page.locator('main p').filter({ hasText: /^ups, algo sali[óo] mal$/i }).first();
+  }
+
+  get mensajeError(): Locator {
+    return this.page.locator('main p').filter({ hasText: /^no logramos cargar la/i }).first();
+  }
+
+  get codigoError(): Locator {
+    return this.page.locator('main p').filter({ hasText: /^error: me-\d{3}$/i }).first();
+  }
+
+  /** El bloque del error (imagen + textos + botones). */
+  get pantallaError(): Locator {
+    return this.page.locator('main div').filter({ has: this.tituloError }).filter({ has: this.botonReintentar }).last();
+  }
+
+  get imagenError(): Locator {
+    // Sin nombre accesible (no aparece en el árbol): la única imagen dentro de <main> en esa pantalla.
+    return this.page.locator('main img, main picture, main svg').locator('visible=true').first();
+  }
+
+  get botonReintentar(): Locator {
+    return this.page.getByRole('button', { name: /^reintentar$/i });
+  }
+
+  get botonVolverAlInicio(): Locator {
+    return this.page.getByRole('button', { name: /^volver al inicio$/i });
+  }
 }
 
 /** "$27.390" → 27390. */

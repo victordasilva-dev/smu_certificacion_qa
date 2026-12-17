@@ -211,7 +211,8 @@
     "2026-12-11: {DIRECCION_PLUS_CODE} cambió a 'HFXG+GQ Las Condes, Chile' (Camino La Fuente 1589, con cobertura, tienda 917).",
     "2026-12-11 (M-014): permiso de ubicación negado -> modal 'Unimarc no tiene acceso a tu localización' que NO se cierra solo (bug B2C-1713); en WebKit y Chromium.",
     "2026-12-11: en Mobile, tras el login por OTP el sitio redirige a 'Mi cuenta' (no al Home). HeaderFull.storeLocator.innerText sin timeout cuelga si el drawer tapa el header: usar timeout.",
-    "2026-12-11: vhchirinos+noaddress (COMPRADOR_MEMBRESIA) no tiene compras; desde M-031 tiene guardada y activa 'Camino La Fuente 1589' (la activa no se puede eliminar desde el drawer)."
+    "2026-12-11: vhchirinos+noaddress (COMPRADOR_MEMBRESIA) no tiene compras; desde M-031 tiene guardada y activa 'Camino La Fuente 1589' (la activa no se puede eliminar desde el drawer).",
+    "2026-12-17 (B2C-138 D/M-010/011 Aprobados): error de carga del drawer = 500 en la PRIMERA lectura GET .../shopper-customers/.../customers/{id}?siteId=Unimarc tras el clic ({STORE_LOCATOR_CUSTOMER_API_ENDPOINT}), con {COMPRADOR_SIN_DIRECCION_USER}. Cortarlas todas tumba también la página ('No logramos cargar la información mi cuenta', MC094) y el header. Con el modal abierto el header queda aria-hidden: leer su texto por DOM. Reintentar recarga: pestañas + 'Aún no tienes direcciones guardadas'."
   ],
   "page_objects": {
     "exists": true,
