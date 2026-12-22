@@ -185,7 +185,11 @@
     "B2C-18 (2026-12-13): Mobile (WebKit 390x844) scroll infinito 50 → 100 → 103 con pedidos product-search offset=50 y offset=100; al final no hay más pedidos ni nav de paginación.",
     "B2C-18 (2026-12-13): términos con ≤50 resultados en DEV: 'yogurt' 37, 'queso' 19, 'cafe' 11 ({SEARCH_TERM_HASTA_50_SKUS}='yogurt'). 'quinoa' no tiene resultados.",
     "Para detectar repetidos entre páginas o bloques usar SRPPage.idsDeProductos() (href), no los nombres: dos SKU pueden compartir nombre.",
-    "2026-12-14 (B2C-101 D-010/D-011): los productos reales de DEV no tienen descripción en la PDP; los productos QA sí. 'yogh' devuelve 37 yoghurts (fragmento válido); 'chocol' mezcla choclos por tolerancia a typos. Palabras que solo están en la descripción ('catalogo' en QA-B2C62-OFERTA, 'vigentes' en QA-B2C31-3PRECIOS) dan 'Sin resultados' aunque el producto esté indexado: la descripción no es buscable (bug B2C-1724)."
+    "2026-12-14 (B2C-101 D-010/D-011): los productos reales de DEV no tienen descripción en la PDP; los productos QA sí. 'yogh' devuelve 37 yoghurts (fragmento válido); 'chocol' mezcla choclos por tolerancia a typos. Palabras que solo están en la descripción ('catalogo' en QA-B2C62-OFERTA, 'vigentes' en QA-B2C31-3PRECIOS) dan 'Sin resultados' aunque el producto esté indexado: la descripción no es buscable (bug B2C-1724).",
+    "2026-12-21 (B2C-18 APP): BM tiene Site Preferences › smuSponsoredBlocks › srpLeche (SRP de leche: 1 banner bottom + 2 carousel-products middle, sku carnes-sponsors); sus imagenes banners-sponsor/*.png e icon-sponsor/not-copmpany.jpg siguen 404 (web las pinta rotas). La App no pinta ningun bloque patrocinado en la SRP.",
+    "2026-12-21 (B2C-18 APP): content assets de SRP por termino = <termino>-srp-banner-circular y <termino>-srp-grid-banner (body <nav><a href><img><p>, mismo formato que carnes-cerdo-plp-banner-circular). Creados para queso/yogurt -> API 200 y la web los pinta; la App NO los muestra (bug B2C-1787). srp-term-banners no existe en DEV.",
+    "2026-12-21 (B2C-18 APP): Sponsor Products: isSponsor=Yes en el producto (BM Products › Lock › Patrocinado) -> la web muestra Patrocinado al instante; la App no (B2C-1787).",
+    "2026-12-21 (B2C-18 APP): en la App aceite y arroz dan Sin resultados (la web si trae productos); leche, yogurt (37), pan molde (101) y queso (18) si responden. La SRP de la App no tiene selector de metodo de entrega (B2C-1786). Retiro como invitado exige login; 012/013 corren logueados."
   ],
   "page_objects": {
     "exists": true,
@@ -203,5 +207,6 @@
     "suite": "B2C-105 WEB",
     "fecha": "2026-10-09",
     "resultado": "10 pendientes: 10 Bloqueado Data"
-  }
+  },
+  "updated_at": "2026-12-21"
 }

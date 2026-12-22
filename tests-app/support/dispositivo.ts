@@ -326,6 +326,9 @@ export async function cerrarApp(id = bundle()): Promise<void> {
 export async function borrarDatosApp(id = bundle()): Promise<void> {
   if (!esIos()) {
     adbShell(`pm clear ${id}`, 30000);
+    // pm clear resetea los permisos: sin esto el diálogo de notificaciones (API 33+) queda delante
+    // y launchApp expira esperando la app en primer plano. La ubicación no se toca (la piden casos).
+    try { adbShell(`pm grant ${id} android.permission.POST_NOTIFICATIONS`, 15000); } catch { /* API < 33 */ }
     return;
   }
   const { device, build } = actual();

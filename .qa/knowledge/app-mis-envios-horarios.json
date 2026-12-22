@@ -1,0 +1,46 @@
+{
+  "flow": "app-mis-envios-horarios",
+  "description": "App nativa Unimarc: «Datos de entrega» (Mis Envíos) — cambio de día y de horario en despacho y retiro, toasts de confirmación y error ME-035 (HU B2C-148).",
+  "last_updated": "2026-12-18T16:20:00Z",
+  "version": 1,
+  "source": {
+    "suite": "B2C-148 APP",
+    "tc_file": "Casos de Prueba/Para Ejecutar/SP2/Unimarc/Pendiente IOS/B2C-148 APP Test Cases.xlsx",
+    "spec": "tests-app/B2C-148.spec.ts",
+    "screen_object": "tests-app/pages/DatosEntregaScreen.ts",
+    "last_sync": "2026-12-18T16:20:00Z"
+  },
+  "app": { "android_package": "cl.smu.unimarcapp.sfcc.qa", "build": "v1.0.1" },
+  "platforms_explored": {
+    "android": { "device": "emulador Pixel_4_API_33 (Android 13, 1080x2280)", "driver": "mobilecli" }
+  },
+  "entry": "Home → testID cart-open (pill «Ver carro, N unidades») → testID cart-checkout («Continuar con la entrega») → modal «¡Que no se te olviden!» → botón «Continuar» (el último) → «Datos de entrega» (testID delivery-scroll).",
+  "selectors": {
+    "preferred": [
+      { "description": "Contenedor de la página", "selector": "getByTestId('delivery-scroll')" },
+      { "description": "Ventana confirmada («Hoy, 18 de diciembre, de 12:00 - 15:00 hrs»)", "selector": "getByTestId('confirmed-window-label')" },
+      { "description": "Tarjeta de destino / texto", "selector": "getByTestId('delivery-address-card') / getByTestId('delivery-address-text')" },
+      { "description": "Días (RadioButton, label «Día seleccionado: Sáb 19 dic» / «Seleccionar día: …»)", "selector": "getByTestId('day-YYYY-MM-DD')" },
+      { "description": "Horarios (RadioButton, label «Horario seleccionado: …» / «Seleccionar horario: …»); el id es base64 de <id>|delivery|<inicio UTC>|<fin UTC>", "selector": "getByTestId('slot-<base64>')" },
+      { "description": "Ir a pagar", "selector": "getByTestId('delivery-payment')" },
+      { "description": "Cerrar un toast", "selector": "getByRole('button', { name: 'Cerrar aviso' })" },
+      { "description": "Agregar y sumar unidades desde la SRP", "selector": "getByTestId('product-add-<SKU>') / getByTestId('product-increment-<SKU>')" },
+      { "description": "Cantidad en el carro", "selector": "getByTestId('cart-quantity-<SKU>') («15 un.»)" }
+    ]
+  },
+  "behaviour": [
+    "El snapshot compacto de mobilewright-cli NO muestra el contenido de «Datos de entrega» (solo el título); screen.viewTree() sí trae todo con testIDs. Explorar esta página con un guion de explorar.ts o leyendo viewTree().",
+    "Despacho: tarjeta «Enviaremos tu compra a: Calle Uno 23, La Florida», etiqueta «Fecha de entrega:», cada horario cuesta $2.990 (subtotal = carro + ventana). Retiro: «Retirarás tu compra en: Unimarc Las Condes», «Fecha de retiro:», horarios sin costo. Las secciones se llaman «Día» y «Horario de preferencia» (no «¿Cuándo quieres…?» / «¿Cuál es tu horario…?» como en las CA).",
+    "Cambiar solo el día no llama al servicio: los horarios del día nuevo aparecen al instante, con uno «Horario seleccionado» por defecto, y la ventana confirmada no cambia.",
+    "Elegir otro horario: toast «La fecha de despacho ha sido actualizada correctamente.» / «La fecha de retiro ha sido actualizada correctamente.» con X, visible en el árbol de ~3,5 s a ~6,8 s tras el toque. El loader no alcanza a verse leyendo el árbol (la respuesta llega en < ~1,5 s).",
+    "ME-035: con modo avión del emulador (adb shell cmd connectivity airplane-mode enable) justo antes de tocar el horario aparece «Lo sentimos, no pudimos cambiar tu fecha de entrega. Inténtalo nuevamente. Error: ME-035» (también en retiro dice «entrega»); persiste >8 s, se cierra con «Cerrar aviso» y la ventana anterior se conserva. Helper: tests-app/support/redApp.ts.",
+    "Pasar a retiro con sesión: header delivery-open → pestaña «Retiro en tienda» → elegirTienda → aviso «Algunos productos podrían agotarse» («Sí, continuar») → «Autenticación requerida» (OTP). El aviso queda en el árbol DETRÁS del modal de OTP: resolver primero el OTP y tocar «Sí, continuar» solo si está visible.",
+    "Volver a despacho: delivery-open → «Despacho a domicilio» → «Direcciones guardadas» → «Casa» (= Calle Uno 23, La Florida) → «Sí, continuar» → OTP. Tras el modo avión la lista puede quedar en skeleton o dar «Ups, algo salió mal · Error: SL-NET»: forzar el cierre de la app y reabrirla lo resuelve.",
+    "Con el carro de 15 × 000000000000007407-UN (Leche descremada Colun 1 L, $1.350) el subtotal es $20.250 ≥ {MONTO_MINIMO_COMPRA} 20000; el SKU tiene stock tanto para Calle Uno 23 como para Unimarc Las Condes (2026-12-18)."
+  ],
+  "observations": [
+    "2026-12-18: tras un cold boot del emulador Gboard queda colgado (mInputShown=true pero no escribe ni con adb input text): adb shell am force-stop com.google.android.inputmethod.latin lo arregla.",
+    "2026-12-18: el login OTP de la cuenta llega a vhchirinos+comprador@…; al confirmar retiro la app envió 3 códigos en 5 s: usar el último posterior a «desde»."
+  ],
+  "history": []
+}

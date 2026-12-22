@@ -788,7 +788,24 @@
       "suites": [
         "B2C-50"
       ]
+    },
+    {
+      "id": "app-mis-envios-horarios",
+      "file": "app-mis-envios-horarios.json",
+      "description": "App nativa: Datos de entrega (Mis Envíos), cambio de día/horario en despacho y retiro, toasts y ME-035",
+      "entry_url": "app: carro → Continuar con la entrega",
+      "auth_required": true,
+      "suites": [
+        "B2C-148 APP"
+      ],
+      "depends_on": [
+        "app-floating-cart",
+        "app-store-locator"
+      ],
+      "leads_to": [
+        "app-mis-envios-tercero"
+      ]
     }
   ],
-  "last_updated": "2026-10-26T15:00:00Z"
+  "last_updated": "2026-12-18T16:20:00Z"
 }

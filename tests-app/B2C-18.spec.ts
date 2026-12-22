@@ -12,6 +12,8 @@ import { tolerante } from './support/tolerante';
 import { arrancarInvitado, invitadoConDireccion, visibleEn } from './support/entregaApp';
 import { adbSoloAndroid, adbEmu, captura, tamanoPantalla } from './support/dispositivo';
 import { proporcionClara } from './support/pixeles';
+import { nodos, tiene, sesion, esperarCodigo, ingresarCodigo } from './support/sesionOtp';
+import { irAHome } from './support/carroApp';
 
 /**
  * B2C-18 — SRP en la app nativa (Android, build v1.0.1, invitado).
@@ -21,9 +23,14 @@ import { proporcionClara } from './support/pixeles';
  *
  * APP-006 usa {DIRECCION_DESPACHO_002}, declarado en su fila el 2026-12-01 (antes no declaraba dirección).
  *
- * Sin `test()` (Bloqueado Data): APP-013 ({SKU_SIN_STOCK} es un tapapecho, no aparece en la SRP
- * de {SEARCH_TERM_001}), APP-015 a 024, 028 y 030 (tokens de sponsors, matchmode y banners sin
- * fila; el content asset de banners por término responde 404 en DEV, ver B2C-18 web).
+ * 2026-12-21: APP-012/013 corren LOGUEADOS ({USER_AUTH_001} declarado en la fila): la App exige sesión
+ * para confirmar retiro. 013 usa {SKU_SIN_STOCK_RETIRO} y ambos necesitan ese SKU con allocation 0 en
+ * la tienda de {TIENDA_RETIRO_001} (smu-inv-uni-671). APP-015 necesita un producto de la SRP con
+ * isSponsor=Yes en BM; 028/030/034, los content assets <término>-srp-grid-banner / -srp-banner-circular
+ * (data temporal: se crea en BM antes de correr y se borra al terminar).
+ *
+ * Sin `test()` (Bloqueado Data): APP-016 a 019 (srpLeche con imágenes de banners-sponsor inexistentes)
+ * y 020 a 024 (el content asset srp-term-banners no existe en DEV y su formato no está documentado).
  */
 const PLATAFORMA = 'Android' as const;
 const tol = <T>(fn: () => Promise<T>) => tolerante(fn, 30);
@@ -146,6 +153,90 @@ async function fijarRetiro(screen: Screen, p: Plataforma, tienda: string): Promi
   await tol(() => modal.pestanaRetiro.tap());
   await modal.elegirTienda(tienda, tienda.replace(/^unimarc\s+/i, ''));
   await pausa(5000);
+}
+
+/**
+ * Responde lo que sigue a un cambio de método de entrega con sesión: «Autenticación requerida» (OTP),
+ * «Algunos productos podrían agotarse» (Sí, continuar) y «Ahora no».
+ */
+async function seguirCambio(screen: Screen, cp: string, correo: string, desde: Date): Promise<void> {
+  let otp = false;
+  for (let i = 0; i < 20; i++) {
+    const n = await nodos(screen);
+    if (!otp && tiene(n, /Autenticaci[oó]n requerida/)) { await ingresarCodigo(screen, await esperarCodigo(cp, correo, desde)); otp = true; await pausa(4000); continue; }
+    const si = screen.getByRole('button', { name: /S[ií], continuar/ });
+    if (tiene(n, /Algunos productos podr[ií]an agotarse/) && (await si.isVisible().catch(() => false))) { await si.tap().catch(() => {}); await pausa(4000); continue; }
+    if (tiene(n, /^Ahora no$/)) { await tol(() => screen.getByText('Ahora no').tap()); await pausa(3000); continue; }
+    if (i > 3 && !tiene(n, /Autenticaci[oó]n requerida|Algunos productos podr[ií]an agotarse/)) return;
+    await pausa(2500);
+  }
+}
+
+/** Sesión con {USER_AUTH_001} y retiro en la tienda dada (la App exige sesión para confirmar retiro). */
+async function logueadoConRetiro(screen: Screen, p: Plataforma, cp: string, testData: LoadedTestData, tienda: string): Promise<string> {
+  const correo = dato(testData, 'USER_AUTH_001').split('/')[0].trim();
+  await sesion(screen, p, cp, correo, /Karl|Comprador/i);
+  // sesion() deja la app en «Mi cuenta»: el selector de entrega está en el Home.
+  await irAHome(screen);
+  const nav = new NavBar(screen, p);
+  const cabecera = async () => (await screen.getByTestId('delivery-open').getText().catch(() => '')) || '';
+  const lugar = tienda.replace(/^unimarc\s+/i, '');
+  if (!(await cabecera()).includes(lugar)) {
+    const desde = new Date(Date.now() - 30000);
+    await fijarRetiro(screen, p, tienda);
+    await seguirCambio(screen, cp, correo, desde);
+  }
+  const ahora = await cabecera();
+  test.info().annotations.push({ type: 'cabecera de entrega', description: ahora });
+  if (!ahora.includes(lugar)) throw new Error(`PRECONDICION_NO_DISPONIBLE: no quedó retiro en ${tienda} (cabecera «${ahora}»)`);
+  await nav.capturarEvidencia(cp, 1, `sesión iniciada con retiro en ${tienda}`);
+  return correo;
+}
+
+/** Vuelve la cuenta a despacho a {DIRECCION_DESPACHO_001} (estado habitual de la cuenta compartida). */
+async function volverADespacho(screen: Screen, p: Plataforma, cp: string, correo: string, testData: LoadedTestData): Promise<void> {
+  const calle = dato(testData, 'DIRECCION_DESPACHO_001').split(',')[0].trim();
+  for (let i = 0; i < 4 && !(await visibleEn(screen.getByTestId('delivery-open'), 3000)); i++) await screen.pressButton('BACK').catch(() => {});
+  if (((await screen.getByTestId('delivery-open').getText().catch(() => '')) || '').includes(calle)) return;
+  await tol(() => screen.getByTestId('delivery-open').tap());
+  const modal = await tol(() => new MetodoEntregaModal(screen, p).waitUntilReady());
+  await tol(() => modal.pestanaDespacho.tap());
+  await pausa(4000);
+  const desde = new Date(Date.now() - 30000);
+  await tol(() => screen.getByText(new RegExp(`^${calle}`)).first().tap());
+  await pausa(4000);
+  await seguirCambio(screen, cp, correo, desde);
+}
+
+/** Textos de los nodos que quedan entre `arriba` (y) y `abajo` (y), sin contar las tarjetas de producto. */
+async function textosEntre(screen: Screen, arriba: number, abajo: number, excluir?: { y: number; h: number }): Promise<string[]> {
+  const out: string[] = [];
+  const r = (x: any) => {
+    const b = x.bounds ?? x.rect;
+    const id = String(x.identifier ?? x.resourceId ?? '');
+    if (/^product-/.test(id)) return;
+    const t = String(x.label ?? x.text ?? '').trim();
+    const enExcluida = excluir && b && b.y >= excluir.y && b.y + (b.height ?? 0) <= excluir.y + excluir.h;
+    if (b && t && !enExcluida && b.y >= arriba && b.y + (b.height ?? 0) <= abajo) out.push(t);
+    for (const c of x.children ?? []) r(c);
+  };
+  for (const x of await screen.viewTree()) r(x);
+  return [...new Set(out)];
+}
+
+/** Recorre el listado hasta que deja de crecer; devuelve los SKU en orden de aparición (con repetidos contados aparte). */
+async function recorrerHastaElFinal(screen: Screen): Promise<{ orden: string[]; vistas: number }> {
+  const orden: string[] = [];
+  let vistas = 0;
+  let quietas = 0;
+  for (let i = 0; i < 90 && quietas < 4; i++) {
+    const antes = orden.length;
+    for (const t of await tol(() => tarjetasVisibles(screen))) { vistas++; if (!orden.includes(t.sku)) orden.push(t.sku); }
+    quietas = orden.length === antes ? quietas + 1 : 0;
+    await tol(() => screen.swipe('up'));
+    await pausa(1500);
+  }
+  return { orden, vistas };
 }
 
 /**
@@ -392,24 +483,65 @@ test.describe(`B2C-18 — SRP en la app (${PLATAFORMA})`, () => {
     await srp.capturarEvidencia(cp);
   });
 
-  test(`TC-B2C18-APP-012 · Con retiro en tienda la SRP muestra disponibilidad según el stock de la tienda [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+  test(`TC-B2C18-APP-012 · Con retiro en tienda la SRP muestra disponibilidad según el stock de la tienda [Logueado] (${PLATAFORMA})`, { tag: '@otp' }, async ({ screen, device, bundleId, plataforma: p, testData }) => {
     const cp = 'TC-B2C18-APP-012';
     const termino = dato(testData, 'SEARCH_TERM_001');
     const tiendaRetiro = dato(testData, 'TIENDA_RETIRO_001');
+    // Sin stock en la tienda (allocation 0 en smu-inv-uni-671 durante la corrida, BM 2026-12-21).
+    const sinStock = dato(testData, 'SKU_SIN_STOCK_RETIRO');
+    // Línea base: catálogo general (invitado sin método de entrega).
     await arrancarInvitado(screen, device, bundleId!, p);
     await buscarDesdeTab(screen, p, termino);
     const general = await disponibilidad(screen, 30);
-    await arrancarInvitado(screen, device, bundleId!, p);
-    await fijarRetiro(screen, p, tiendaRetiro);
-    const nav = new NavBar(screen, p);
-    await nav.capturarEvidencia(cp, 1, `retiro en ${tiendaRetiro}`);
+    // La App exige sesión para confirmar retiro: el caso corre con {USER_AUTH_001} (declarado en la fila).
+    const correo = await logueadoConRetiro(screen, p, cp, testData, tiendaRetiro);
     const { srp } = await buscarDesdeTab(screen, p, termino);
     const tienda = await disponibilidad(screen, 30);
     const distintos = cambios(general, tienda);
     test.info().annotations.push({ type: 'general', description: resumen(general) }, { type: 'con retiro', description: resumen(tienda) });
     await srp.capturarEvidencia(cp, 5, `disponibilidad con retiro (${distintos.length} cambian)`);
-    expect(distintos.length, `la disponibilidad se resuelve por el stock de ${tiendaRetiro}: general ${resumen(general)} / retiro ${resumen(tienda)}`).toBeGreaterThan(0);
+    if (!general.has(sinStock) || !tienda.has(sinStock)) throw new Error(`PRECONDICION_NO_DISPONIBLE: ${sinStock} no está entre los primeros productos de la SRP`);
+    expect.soft(general.get(sinStock), `${sinStock} se puede agregar en el catálogo general`).toBe(true);
+    expect(tienda.get(sinStock), `${sinStock} (stock 0 en ${tiendaRetiro}) no se puede agregar con retiro en ${tiendaRetiro}: general ${resumen(general)} / retiro ${resumen(tienda)}`).toBe(false);
     await srp.capturarEvidencia(cp);
+    await volverADespacho(screen, p, cp, correo, testData).catch(() => {});
+  });
+
+  test(`TC-B2C18-APP-013 · Un producto sin stock se muestra como «Pronto disponible», sin «Agregar» y con «Ver similares» [Logueado] (${PLATAFORMA})`, { tag: '@otp' }, async ({ screen, plataforma: p, testData }) => {
+    const cp = 'TC-B2C18-APP-013';
+    const termino = dato(testData, 'SEARCH_TERM_001');
+    const tiendaRetiro = dato(testData, 'TIENDA_RETIRO_001');
+    const sku = dato(testData, 'SKU_SIN_STOCK_RETIRO');
+    const correo = await logueadoConRetiro(screen, p, cp, testData, tiendaRetiro);
+    const { srp } = await buscarDesdeTab(screen, p, termino);
+    await srp.capturarEvidencia(cp, 4, `SRP de ${termino} con retiro en ${tiendaRetiro}`);
+    // Paso 5: ubicar la tarjeta del producto sin stock.
+    const tarjeta = screen.getByTestId(`product-${sku}`);
+    for (let i = 0; i < 25 && !(await visibleEn(tarjeta, 1500)); i++) await tol(() => screen.swipe('up'));
+    if (!(await visibleEn(tarjeta, 3000))) throw new Error(`PRECONDICION_NO_DISPONIBLE: ${sku} no aparece en la SRP de ${termino}`);
+    // La tarjeta tiene que quedar entera sobre la TabBar y el «Ver carro» flotante (si no, sus botones no están en el árbol).
+    const limiteInferior = (await tamanoPantalla())[1] - 450;
+    for (let i = 0; i < 6; i++) {
+      const b = await tarjeta.boundingBox().catch(() => null);
+      if (b && b.y >= 250 && b.y + b.height <= limiteInferior) break;
+      if (!b || b.y + b.height > limiteInferior) await tol(() => screen.swipe('up'));
+      else await tol(() => screen.swipe('down'));
+      await pausa(1500);
+    }
+    await pausa(1000);
+    const textos: string[] = [];
+    const r = (x: any) => { const t = String(x.label ?? x.text ?? '').trim(); if (t) textos.push(t); for (const c of x.children ?? []) r(c); };
+    const buscarNodo = (n: any): any => ((n.identifier ?? n.resourceId) === `product-${sku}` ? n : (n.children ?? []).map(buscarNodo).find(Boolean));
+    const nodo = (await screen.viewTree()).map(buscarNodo).find(Boolean);
+    if (nodo) r(nodo);
+    const agregar = await screen.getByTestId(`product-add-${sku}`).isVisible().catch(() => false);
+    test.info().annotations.push({ type: 'tarjeta', description: [...new Set(textos)].join(' | ').slice(0, 500) });
+    await srp.capturarEvidencia(cp, 5, `tarjeta de ${sku} sin stock en ${tiendaRetiro}`, { elemento: tarjeta });
+    expect.soft(textos.some((t) => /Pronto disponible/i.test(t)), 'etiqueta «Pronto disponible»').toBe(true);
+    expect.soft(agregar, 'sin botón «Agregar»').toBe(false);
+    expect(textos.some((t) => /Ver similares/i.test(t)), 'botón «Ver similares»').toBe(true);
+    await srp.capturarEvidencia(cp);
+    await volverADespacho(screen, p, cp, correo, testData).catch(() => {});
   });
 
   test(`TC-B2C18-APP-014 · Cambiar el método de entrega desde la SRP actualiza la disponibilidad sin salir [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
@@ -545,4 +677,96 @@ test.describe(`B2C-18 — SRP en la app (${PLATAFORMA})`, () => {
       await srp.capturarEvidencia(cp);
     });
   }
+
+  // ─── Monetización y banners con data preparada en BM (2026-12-21, temporal) ───────────────────
+  test(`TC-B2C18-APP-015 · La SRP muestra Sponsor Products integrados en la grilla [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+    const cp = 'TC-B2C18-APP-015';
+    const termino = dato(testData, 'SEARCH_SPONSOR_PRODUCTS');
+    await arrancarInvitado(screen, device, bundleId!, p);
+    const { srp } = await buscarDesdeTab(screen, p, termino);
+    await srp.capturarEvidencia(cp, 4, `SRP de ${termino}`);
+    // Paso 5: recorrer la grilla buscando la identificación de patrocinado en las tarjetas.
+    const patrocinados = new Set<string>();
+    const vistos = new Set<string>();
+    for (let i = 0; i < 40 && patrocinados.size === 0; i++) {
+      const recorrer = (n: any, sku?: string) => {
+        const id = String(n.identifier ?? n.resourceId ?? '');
+        const m = /^product-(\d[\w-]*)$/.exec(id);
+        const actual = m ? m[1] : sku;
+        if (actual) vistos.add(actual);
+        if (actual && /patrocinad|sponsor/i.test(`${n.label ?? ''} ${n.text ?? ''}`)) patrocinados.add(actual);
+        for (const c of n.children ?? []) recorrer(c, actual);
+      };
+      for (const n of await screen.viewTree()) recorrer(n);
+      if (patrocinados.size) break;
+      await tol(() => screen.swipe('up'));
+      await pausa(1200);
+    }
+    test.info().annotations.push({ type: 'patrocinados', description: [...patrocinados].join(', ') || 'ninguno' }, { type: 'tarjetas revisadas', description: String(vistos.size) });
+    await srp.capturarEvidencia(cp, 5, patrocinados.size ? 'producto patrocinado en la grilla' : `grilla sin productos patrocinados (${vistos.size} tarjetas revisadas)`);
+    expect(patrocinados.size, `la grilla muestra productos identificados como patrocinados (${vistos.size} tarjetas revisadas)`).toBeGreaterThan(0);
+    await srp.capturarEvidencia(cp);
+  });
+
+  for (const [n, que, tok, paso] of [
+    ['028', 'Grid de banners', 'SEARCH_GRID_BANNERS', 'Grid de banners'],
+    ['030', 'banner circular bajo el título', 'SEARCH_BANNER_CIRCULAR', 'zona bajo el título'],
+    ['034', 'todos los banners circulares configurados', 'SEARCH_BANNER_CIRCULAR', 'banners circulares bajo el título'],
+  ] as const) {
+    test(`TC-B2C18-APP-${n} · La SRP con content asset muestra ${que} [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+      const cp = `TC-B2C18-APP-${n}`;
+      const termino = dato(testData, tok);
+      await arrancarInvitado(screen, device, bundleId!, p);
+      const { srp } = await buscarDesdeTab(screen, p, termino);
+      await pausa(4000);
+      // El content asset existe y la web lo pinta (/contents/<término>-srp-…, 200): se busca en la App
+      // cualquier elemento entre el encabezado (título y chips) y la primera fila de la grilla.
+      const titulo = await screen.getByText(/^Resultado para/).first().boundingBox();
+      const [primera] = await tarjetasVisibles(screen);
+      if (!primera) throw new Error(`PRECONDICION_NO_DISPONIBLE: la SRP de ${termino} no tiene productos en la App`);
+      // Se excluye la fila de chips (botón de filtros y categorías): todo lo demás en esa franja es ajeno a la grilla.
+      const chips = await screen.getByRole('button', { name: /^Filtrar por / }).first().boundingBox();
+      const entre = (await textosEntre(screen, titulo.y + titulo.height, primera.y, { y: chips.y - 40, h: chips.height + 80 }))
+        .filter((t) => !/^(Abrir filtros.*|Mostrar todos los resultados|\s*\d+ productos?)$/.test(t));
+      test.info().annotations.push({ type: 'entre encabezado y grilla', description: entre.join(' | ') || '(nada)' });
+      await srp.capturarEvidencia(cp, 5, entre.length ? paso : `${paso}: la SRP no muestra banners`);
+      expect(entre.length, `la SRP de ${termino} muestra ${que} (content asset configurado)`).toBeGreaterThan(0);
+      if (n === '034') expect(entre.length, 'al menos 4 banners circulares').toBeGreaterThanOrEqual(4);
+      await srp.capturarEvidencia(cp);
+    });
+  }
+
+  test(`TC-B2C18-APP-032 · Una SRP con 50 productos o menos no activa el scroll infinito [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+    const cp = 'TC-B2C18-APP-032';
+    const termino = dato(testData, 'SEARCH_TERM_HASTA_50_SKUS');
+    await arrancarInvitado(screen, device, bundleId!, p);
+    const { srp } = await buscarDesdeTab(screen, p, termino);
+    const total = Number((await screen.getByText(/^\s*\d+ productos?$/).first().getText()).replace(/\D/g, ''));
+    test.info().annotations.push({ type: 'total informado', description: String(total) });
+    if (!(total >= 1 && total <= 50)) throw new Error(`PRECONDICION_NO_DISPONIBLE: ${termino} informa ${total} productos (se piden entre 1 y 50)`);
+    await srp.capturarEvidencia(cp, 4, `SRP de ${termino} con ${total} productos`);
+    const { orden } = await recorrerHastaElFinal(screen);
+    await srp.capturarEvidencia(cp, 5, `final del listado: ${orden.length} productos, sin carga adicional`);
+    test.info().annotations.push({ type: 'listados', description: String(orden.length) });
+    expect(orden.length, `la SRP lista los ${total} productos informados y no agrega más`).toBe(total);
+    await srp.capturarEvidencia(cp);
+  });
+
+  test(`TC-B2C18-APP-033 · El scroll infinito carga solo los productos restantes en el último bloque [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+    const cp = 'TC-B2C18-APP-033';
+    const termino = dato(testData, 'SEARCH_TERM_50+_SKUS');
+    await arrancarInvitado(screen, device, bundleId!, p);
+    const { srp } = await buscarDesdeTab(screen, p, termino);
+    const total = Number((await screen.getByText(/^\s*\d+ productos?$/).first().getText()).replace(/\D/g, ''));
+    test.info().annotations.push({ type: 'total informado', description: String(total) });
+    if (!(total > 50 && total % 50 !== 0)) throw new Error(`PRECONDICION_NO_DISPONIBLE: ${termino} informa ${total} productos (se pide más de 50 y no múltiplo de 50)`);
+    await srp.capturarEvidencia(cp, 4, `SRP de ${termino} con ${total} productos`);
+    const { orden } = await recorrerHastaElFinal(screen);
+    const repetidos = orden.length - new Set(orden).size;
+    test.info().annotations.push({ type: 'listados', description: `${orden.length} (último bloque esperado: ${total % 50})` });
+    await srp.capturarEvidencia(cp, 6, `final del listado: ${orden.length} de ${total}`);
+    expect.soft(repetidos, 'sin productos repetidos').toBe(0);
+    expect(orden.length, `el total listado es igual al informado (${total})`).toBe(total);
+    await srp.capturarEvidencia(cp);
+  });
 });
