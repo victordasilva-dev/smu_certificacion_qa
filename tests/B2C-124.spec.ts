@@ -129,9 +129,24 @@ async function guardadasDeLaCuenta(page: Page): Promise<{ modal: MetodoEntregaMo
     if (!guardadas.length) await page.waitForTimeout(1000);
   }
   if (!guardadas.length) throw new Error('No se pudo leer la lista de direcciones guardadas de la cuenta');
-  const activaTxt = ((await modal.direccionActiva.textContent().catch(() => '')) ?? '').trim();
-  const activa = (guardadas.find((g) => g.etiqueta === activaTxt) ?? guardadas.find((g) => activaTxt && g.direccion.startsWith(activaTxt)))?.etiqueta ?? '';
-  return { modal, guardadas: guardadas.map(({ etiqueta, direccion }) => ({ etiqueta, direccion })), activa };
+  const activaTxt = ((await modal.direccionActiva.textContent({ timeout: 3000 }).catch(() => '')) ?? '').trim();
+  let activa = (guardadas.find((g) => g.etiqueta === activaTxt) ?? guardadas.find((g) => activaTxt && g.direccion.startsWith(activaTxt)))?.etiqueta ?? '';
+  const lista = guardadas.map(({ etiqueta, direccion }) => ({ etiqueta, direccion }));
+  // La activa se pinta solo en «Dirección de despacho», no como tarjeta de la lista; a veces con
+  // etiqueta + dirección y a veces solo con la dirección recortada («Calle Uno 23, La Flo…»).
+  if (!activa) {
+    let ps: string[] = [];
+    for (let i = 0; i < 10 && !ps.length; i++) {
+      ps = ((await modal.direccionActiva.innerText({ timeout: 3000 }).catch(() => '')) ?? '').split(/\n/).map((t) => t.trim()).filter(Boolean);
+      if (!ps.length) await page.waitForTimeout(1000);
+    }
+    if (ps.length) {
+      activa = ps[0];
+      const direccion = (ps[1] ?? ps[0]).replace(/[….]+$/, '').trim();
+      if (!lista.some((g) => g.etiqueta === ps[0])) lista.push({ etiqueta: ps[0], direccion });
+    }
+  }
+  return { modal, guardadas: lista, activa };
 }
 
 async function estadoCuenta(browser: Browser, testData: LoadedTestData): Promise<EstadoCuenta> {
@@ -152,14 +167,22 @@ async function dejarCarroVacio(browser: Browser, testData: LoadedTestData): Prom
 
 /** Deja la cuenta como estaba: vuelve a la activa anterior y elimina las guardadas que creó el caso. */
 async function restaurarCuenta(browser: Browser, testData: LoadedTestData, previo: EstadoCuenta, numero: string): Promise<void> {
+  // Acotada a 90 s: si la cuenta no responde, se anota y el caso termina (no espera al timeout del test).
+  let limite: NodeJS.Timeout | undefined;
+  const tope = new Promise<never>((_, rej) => { limite = setTimeout(() => rej(new Error('restauración sin respuesta en 90 s')), 90000); });
   try {
-    await conCuenta(browser, testData, async (page) => {
+    await Promise.race([tope, conCuenta(browser, testData, async (page) => {
       const { modal, guardadas, activa } = await guardadasDeLaCuenta(page);
       if (!previo.guardadas.length) throw new Error('lista previa vacía: no se elimina nada');
-      const volvio = previo.activa && activa !== previo.activa && guardadas.some((g) => g.etiqueta === previo.activa);
+      // La activa previa se busca por etiqueta y, si se leyó solo su dirección, por la dirección.
+      const dirPrevia = previo.guardadas.find((g) => g.etiqueta === previo.activa)?.direccion ?? '';
+      const destino =
+        guardadas.find((g) => g.etiqueta === previo.activa) ??
+        (dirPrevia ? guardadas.find((g) => g.direccion.startsWith(dirPrevia) && !g.direccion.includes(numero)) : undefined);
+      const volvio = !!previo.activa && !!destino && activa !== destino.etiqueta;
       if (volvio) {
         const desde = marcaOtp();
-        await modal.elegirGuardada(previo.activa);
+        await modal.elegirGuardada(destino!.etiqueta);
         await otpSiAparece(page, testData, desde, 20000);
       }
       // Solo se borra lo que creó el caso: una guardada que no estaba antes y lleva su numeración.
@@ -171,9 +194,11 @@ async function restaurarCuenta(browser: Browser, testData: LoadedTestData, previ
         await page.waitForTimeout(3000);
       }
       nota('Restauración', `Activa: «${previo.activa}»${volvio ? ' (reseleccionada)' : ' (sin cambio)'}. Eliminadas: ${nuevas.map((n) => `«${n.etiqueta}»`).join(', ') || '(ninguna)'}.`);
-    });
+    })]);
   } catch (e) {
     nota('Restauración', `No se pudo dejar la cuenta como estaba: ${(e as Error).message.slice(0, 200)}`);
+  } finally {
+    clearTimeout(limite);
   }
 }
 
@@ -235,19 +260,27 @@ async function validarOtp(page: Page, testData: LoadedTestData, login: LoginModa
   await modal.modalOtp.waitFor({ state: 'hidden', timeout: 45000 });
 }
 
+/** El header puede recortar la dirección con «…» (en Mobile): compara el tramo visible. */
+function mismaDireccion(visible: string, completa: string): boolean {
+  const v = visible.replace(/[….]+$/, '').trim().toLowerCase();
+  const c = completa.replace(/[….]+$/, '').trim().toLowerCase();
+  return v.length > 3 && (c.startsWith(v) || v.startsWith(c));
+}
+
 /** Precondición común: la dirección activa de la cuenta es {DIRECCION_DESPACHO_001}. */
 function verificarBase(previo: EstadoCuenta, testData: LoadedTestData): void {
   const calle = token(testData, 'DIRECCION_DESPACHO_001')!.split(',')[0].trim();
   const activa = previo.guardadas.find((g) => g.etiqueta === previo.activa);
   if (!activa || !activa.direccion.startsWith(calle)) {
-    throw new Error(`PRECONDICION_NO_CUMPLE: la dirección activa de {USER_AUTH_001} no es {DIRECCION_DESPACHO_001} (activa: «${previo.activa || '(no legible)'}»)`);
+    throw new Error(`PRECONDICION_NO_CUMPLE: la dirección activa de {USER_AUTH_001} no es {DIRECCION_DESPACHO_001} (activa: «${previo.activa || '(no legible)'}»; guardadas: ${JSON.stringify(previo.guardadas.slice(0, 3))})`);
   }
 }
 
 const TOAST_PENDIENTE = /verificaci[oó]n pendiente\.?\s*tu direcci[oó]n no fue guardada/i;
 
 test.describe('B2C-124 — Dirección del invitado al iniciar sesión', () => {
-  test.describe.configure({ timeout: 900000 });
+  // 6 min por caso (dos OTP + restauración); los pasos sin respuesta tienen su propio timeout corto.
+  test.describe.configure({ timeout: 360000 });
 
   for (const [ff, vp, sufijo, L] of [
     ['Desktop 1440x900', DESKTOP, 'Desktop', 'D'],
@@ -322,8 +355,8 @@ test.describe('B2C-124 — Dirección del invitado al iniciar sesión', () => {
           await expect(home.header.saludo).toBeVisible({ timeout: 30000 });
           await home.goto();
           await expect
-            .poll(() => home.header.direccionDelStoreLocator(), { timeout: 30000, message: 'la dirección queda aplicada tras validar el OTP' })
-            .toBe(direccion);
+            .poll(async () => mismaDireccion(await home.header.direccionDelStoreLocator(), direccion), { timeout: 30000, message: 'la dirección queda aplicada tras validar el OTP' })
+            .toBe(true);
           await home.capturarEvidencia(cp, 7, 'tras validar el OTP: dirección aplicada', { elemento: home.header.barraDelSitio });
           await home.capturarEvidencia(cp);
         } finally {
@@ -349,8 +382,8 @@ test.describe('B2C-124 — Dirección del invitado al iniciar sesión', () => {
           await expect(home.header.saludo).toBeVisible({ timeout: 30000 });
           await home.goto();
           await expect
-            .poll(() => home.header.direccionDelStoreLocator(), { timeout: 30000, message: 'el Store Locator mantiene la dirección del invitado' })
-            .toBe(direccion);
+            .poll(async () => mismaDireccion(await home.header.direccionDelStoreLocator(), direccion), { timeout: 30000, message: 'el Store Locator mantiene la dirección del invitado' })
+            .toBe(true);
           const activa = await home.header.direccionDelStoreLocator();
           expect(activa, `no pasa a la dirección de la cuenta (${calleCuenta})`).not.toContain(calleCuenta);
           await home.capturarEvidencia(cp, 6, 'Store Locator tras validar el OTP', { elemento: home.header.barraDelSitio });
@@ -422,8 +455,8 @@ test.describe('B2C-124 — Dirección del invitado al iniciar sesión', () => {
           await login.descartarPasskey();
           await home.goto();
           await expect
-            .poll(() => home.header.direccionDelStoreLocator(), { timeout: 30000, message: 'la dirección del invitado queda aplicada' })
-            .toBe(direccion);
+            .poll(async () => mismaDireccion(await home.header.direccionDelStoreLocator(), direccion), { timeout: 30000, message: 'la dirección del invitado queda aplicada' })
+            .toBe(true);
           await home.capturarEvidencia(cp, 8, 'tras «Sí, continuar»: dirección aplicada', { elemento: home.header.barraDelSitio });
 
           const carro = await new CarroPage(page).goto();
@@ -432,7 +465,7 @@ test.describe('B2C-124 — Dirección del invitado al iniciar sesión', () => {
           await carro.capturarEvidencia(cp);
         } finally {
           await restaurarCuenta(browser, testData, previo, direccionOtra(testData).numero);
-          await dejarCarroVacio(browser, testData).catch(() => {});
+          await Promise.race([dejarCarroVacio(browser, testData).catch(() => {}), new Promise((r) => setTimeout(r, 60000))]);
         }
       });
     });

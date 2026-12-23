@@ -122,11 +122,15 @@ export class LoginModal {
     // El control del OTP es un único input maxlength=6 con seis casillas visuales. En mobile,
     // teclado.type podía dejar solo el primer carácter en el input y el resto se perdía al
     // avanzar el foco; fill() escribe el valor completo de forma estable en ambos viewports.
+    // El OTP del login (login-otp-*) y el de «Autenticación requerida» (delivery-otp-*) comparten el
+    // aria-label «Dígito 1 de 6»: se espera a que se oculte la casilla que se llenó, por su data-testid.
+    const tid = await this.primerDigito.first().getAttribute('data-testid').catch(() => null);
     await this.primerDigito.fill(codigo);
     const boton = this.botonContinuarCodigo;
     await boton.waitFor({ state: 'visible', timeout: 15000 });
     await boton.click();
-    await this.primerDigito.waitFor({ state: 'hidden', timeout: 30000 });
+    const llenada = tid ? this.page.locator(`[data-testid="${tid}"]`).locator('visible=true') : this.primerDigito;
+    await llenada.first().waitFor({ state: 'hidden', timeout: 30000 });
   }
 
   /** Completa el login con el código y espera a que el header lo refleje. */

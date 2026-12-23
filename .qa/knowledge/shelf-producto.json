@@ -1,6 +1,6 @@
 {
   "flow": "shelf-producto",
-  "last_updated": "2026-12-03T16:40:00Z",
+  "last_updated": "2026-12-22T17:00:00Z",
   "version": 2,
   "description": "Shelf (tarjeta) de producto de la PLP y del SRP: cucarda, galeria de imagenes, favoritos, bloque de precios, marca+nombre, label de formato, 'Combina la promo' y 'Agregar' / 'Ver similares'.",
   "source": {
@@ -149,7 +149,8 @@
     {
       "date": "2026-12-04",
       "note": "El shelf muestra un precio de socio (diamante) en productos QA sin c_diamantePrice: QA-B2C62-OFERTA (promo 20% vigente) muestra 💎 $4.000 = precio oferta, QA-B2C62-INICIA (promo aún no vigente) 💎 $3.200, QA-B2C62-VENCE (promo vigente) ninguno. Parece salir de un precio promocional guardado aparte, no del atributo. Reportado en B2C-1673/B2C-1674."
-    }
+    },
+    "2026-12-22 B2C-38 BM-001 Aprobado: {BM_ATRIBUTO_CARTLIMIT}=c_cartLimit ('Límite por carrito', grupo Datos comerciales de la ficha). {SKU_CAR_LIMIT}=000000000000666357-UN (Shampoo Clear Men 400 ml, c_cartLimit original 5, stock 999 en smu-inv-uni-581). Con 3 en BM + invalidar page cache + CDN, el /cart de invitado (Calle Uno 23, La Florida) topa en 3: toast 'Alcanzaste el máximo de productos' y el + pasa a 'Máx' (texto gris, sin botón Sumar). Buscar el SKU en la SRP no lo encuentra: entrar por /product/<SKU>. BM: Global search 'Products' / 'Inventory' / 'Manage Sites' navega sin URL armada."
   ],
   "page_objects": {
     "exists": true,

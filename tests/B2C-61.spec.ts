@@ -46,8 +46,12 @@ async function cambiarDireccion(page: Page, direccion: string, evidencia?: (e: s
   const m = await new MetodoEntregaModal(page).esperarAbierto();
   const numero = direccion.match(/\d+/)?.[0] ?? '';
   await m.elegirSugerencia(direccion, new RegExp(`(?<!\\d)${numero}(?!\\d)`));
-  await m.confirmacionPin.getByRole('button', { name: /continuar con detalles de la direcci[óo]n/i }).click();
-  await m.confirmacionPin.getByRole('button', { name: /^agregar direcci[óo]n$/i }).click();
+  // El paso "Continuar con detalles de la dirección" a veces no aparece y se va directo a "Agregar dirección".
+  const continuar = m.confirmacionPin.getByRole('button', { name: /continuar con detalles de la direcci[óo]n/i });
+  const agregarDir = m.confirmacionPin.getByRole('button', { name: /^agregar direcci[óo]n$/i });
+  await continuar.or(agregarDir).first().waitFor({ state: 'visible', timeout: 30000 });
+  if (await continuar.isVisible()) await continuar.click();
+  await agregarDir.click();
   const ag = new AgotarseModal(page);
   const modal = await ag.titulo.waitFor({ state: 'visible', timeout: 20000 }).then(() => true, () => false);
   if (modal) {
@@ -361,6 +365,66 @@ test.describe('B2C-61 — Store Locator: disponibilidad y promociones por tienda
           test.info().annotations.push({ type: 'tras-continuar', description: `${new URL(url).pathname} :: ${body.slice(0, 400)}` });
           expect(url, 'no llega al pago').not.toMatch(/checkout\/(pago|payment)/);
           expect(body, 'solicita dirección o tienda').toMatch(/direcci[oó]n|tienda|elige/i);
+        });
+
+        test(`TC-B2C61-${tipo}-022 · Con retiro en tienda el stock mostrado corresponde a la tienda de retiro (${ff})`, { tag: '@otp' }, async ({ page, testData }) => {
+          test.setTimeout(300000);
+          const cp = `TC-B2C61-${tipo}-022`;
+          const correo = tk(testData, 'USER_AUTH_001').split(' / ')[0];
+          const sku = tk(testData, 'SKU_STOCK_SOLO_TIENDA_RETIRO_001');
+          const tienda = tk(testData, 'TIENDA_RETIRO_001');
+          const ffl = ff === 'Desktop' ? 'desktop' : 'mobile';
+          const home = new HomePage(page);
+          await home.goto();
+          await home.cookies.aceptarSiAparece();
+          await conCandado(correo, async () => {
+            if (ff === 'Desktop') await loginConOtp(page, correo);
+            else await loginMobile(page, correo);
+
+            // Precondición: carro vacío.
+            const carro = new CarroPage(page);
+            await carro.goto();
+            await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+            if (await carro.botonVaciarCarro.isVisible().catch(() => false)) await carro.vaciar();
+
+            // Precondición: método de entrega activo = Retiro en tienda en {TIENDA_RETIRO_001}.
+            await home.goto();
+            await home.header.storeLocator.click();
+            const modal = await new MetodoEntregaModal(page).esperarAbierto();
+            await modal.tabRetiroEnTienda.click();
+            const desde = marcaOtp();
+            await modal.elegirTienda(tienda);
+            // Cambiar de tienda con sesión puede pedir «Autenticación requerida» (OTP) o avisar que algunos productos podrían agotarse.
+            const agotarse = new AgotarseModal(page);
+            const fin = Date.now() + 30000;
+            while (Date.now() < fin) {
+              if (await modal.modalOtp.isVisible().catch(() => false)) {
+                const login = new LoginModal(page);
+                await login.escribirCodigo(await esperarOtp(correo, desde, { digitos: 6 }));
+                await modal.modalOtp.waitFor({ state: 'hidden', timeout: 30000 });
+              }
+              if (await agotarse.botonSi.isVisible().catch(() => false)) await agotarse.botonSi.click();
+              if (await home.header.storeLocator.filter({ hasText: new RegExp(tienda.replace(/^unimarc\s+/i, ''), 'i') }).isVisible().catch(() => false)) break;
+              await page.waitForTimeout(700);
+            }
+          });
+          await expect(home.header.storeLocator, `retiro en ${tienda} activo`).toContainText(new RegExp(tienda.replace(/^unimarc\s+/i, ''), 'i'), { timeout: 30000 });
+          await capturarEvidencia(page, cp, 0, `retiro en ${tienda} activo`);
+
+          // Pasos 1-2: busca el SKU.
+          await buscar(page, ffl, sku);
+          const sh = ShelfProducto.porEnlaceOImagen(page, sku);
+          await sh.root.scrollIntoViewIfNeeded().catch(() => {});
+          await capturarEvidencia(page, cp, 2, 'resultado de búsqueda');
+          // Pasos 3-5: abre la PDP y revisa la disponibilidad.
+          const pdp = new PDPPage(page);
+          await pdp.abrir(sku);
+          await page.waitForTimeout(2000);
+          await pdp.capturarEvidencia(cp, 5, `PDP con retiro en ${tienda}`);
+          await expect(pdp.agregarVisible, '"Agregar" visible').toBeVisible({ timeout: 20000 });
+          await expect(pdp.agregarVisible, '"Agregar" habilitado').toBeEnabled();
+          expect(await txt(pdp.core), 'sin etiqueta de no disponible').not.toMatch(NO_DISP);
+          await pdp.capturarEvidencia(cp);
         });
       });
     }

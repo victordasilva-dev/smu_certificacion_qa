@@ -1,7 +1,7 @@
 {
   "flow": "carro-promo-avance",
   "version": 1,
-  "last_updated": "2026-10-16T15:00:00Z",
+  "last_updated": "2026-12-22T20:55:00Z",
   "description": "Mensaje de avance de promo en el shelf del carro y minicarro (B2C-50): 'Te faltan N para la promo ›' (Combina, CTA que abre [[combina-la-promo]]) / sin CTA (Completa), 'Llevas la promo ✓' al completar.",
   "source": {
     "suite": "B2C-50",
@@ -46,7 +46,8 @@
     "La sesión de {USER_AUTH_001} se reutiliza de .qa/auth/b189-user.json -> .qa/auth/b50-user.json (sin OTP en la corrida).",
     "APP Android v1.0.7 (2026-10-16): invitado agrega desde Buscar sin dirección. En 'Mi carro' el mensaje es hermano del cart-item-<sku> (no hijo): Button 'Te faltan N para la promo. Ver productos combinables' (Combina, con CTA) o TextView 'Llevas la promo'. POM tests-app/pages/CarroScreen.ts (mensajePromo, ctaPromoCombina, llevasLaPromo).",
     "APP: el CTA abre la hoja 'Combina la promo' (tests-app/pages/CombinaLaPromoModal.ts): '1 / 2 productos', 666200 'En carro 1 un.' y 666285 (tártaro) con 'Agregar'; pie 'Volver al inicio'. Durante la animación el dump de UI puede volver vacío o con el carro: reintentar.",
-    "APP: {SKU_COMPLETA_PROMO_3X2}=641229001 es promo Combina (SRP 'Combina la promo', carro 'Ver productos combinables'), no Completa del mismo SKU -> TC de Completa a Bloqueado Data. APP-003 y APP-011 Aprobado."
+    "APP: {SKU_COMPLETA_PROMO_3X2}=641229001 es promo Combina (SRP 'Combina la promo', carro 'Ver productos combinables'), no Completa del mismo SKU -> TC de Completa a Bloqueado Data. APP-003 y APP-011 Aprobado.",
+    "2026-12-22 B2C-50 WEB invitado (22 TC): 16 Aprobado, 6 Rechazado. Invitado: fijar Calle Uno 23, La Florida en el Store Locator antes de agregar (a veces sin paso 'Continuar con detalles'). {SKU_COMBINA_PROMO}=666200-UN Combina '2 x $12.490' (2 variantes, con la tártaro 666285); {CANTIDAD_PROMO_COMBINA}=2. {SKU_COMPLETA_PROMO_3X2}=QA-B2C31-COMPLETA (641229001 Lay's Stax es Combina de 3 variantes, NO Completa). Combina: 'Te faltan N para la promo ›' es button data-testid=sf-cart-promo-cta con chevron; Completa: texto sin CTA. Al cumplir: 'Completaste la promo ✓' (CA3 pide 'Llevas la promo ✓', bug B2C-1797). Combina con variantes distintas: cada línea sigue 'Te faltan 1' (bug B2C-1798). Precio c/u no se recalcula; el 3x2 QA ni baja el subtotal (bug B2C-1799). ShelfCarro ahora acepta productos sin imagen. Minicarro solo Desktop; un producto => su único mensaje."
   ],
   "history": []
 }

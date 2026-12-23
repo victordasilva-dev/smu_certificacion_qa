@@ -4,6 +4,7 @@ import { LoadedTestData } from './support/testData';
 import { DESKTOP, MOBILE } from './support/viewports';
 import { PaginaHabilitada } from './pages/PaginaHabilitada';
 import { RetiroEnTienda } from './pages/RetiroEnTienda';
+import { MetodoEntregaModal } from './pages/MetodoEntregaModal';
 import { PLPCategoriaPage } from './pages/PLPCategoriaPage';
 import { PDPPage } from './pages/PDPPage';
 import { LoginModal } from './pages/LoginModal';
@@ -17,9 +18,11 @@ import { esperarOtp, marcaOtp } from './support/otp';
  * Los casos 018, 019, 020 y 022 requieren sesión iniciada y OTP adicional al confirmar la tienda.
  *
  * Quedan sin `test()`:
- * - D/M-002, 014 y 021: {TIENDA_INACTIVA} y {TIENDA_RETIRO_SIN_SLA} están en TBD en el Excel de data.
- * - D/M-015: el carro con {SKU_VALID_001} exige una forma de entrega activa y el caso no declara
- *   ninguna (ni dirección ni una tienda distinta de {TIENDA_RETIRO_001}).
+ * - D/M-014 y 021: {TIENDA_RETIRO_SIN_SLA} (Unimarc Iquique Centro) tiene horarios en DEV.
+ *
+ * Desde 2026-12-23: D/M-002 usa {TIENDA_INACTIVA} (tienda desactivada en BM solo durante la prueba);
+ * D/M-015 declara {DIRECCION_DESPACHO_001} como entrega activa; D/M-017 bloquea
+ * {SETEO_ENTREGA_API_ENDPOINT} = POST smu-delivery …/apply (sin service worker).
  *
  * La tienda de retiro "seteada" que piden D/M-003 y D/M-017 se deja por la UI (buscar, elegir y
  * confirmar {TIENDA_RETIRO_001}) y se captura como precondición.
@@ -58,7 +61,8 @@ async function setearTienda(page: Page, cp: string, nombre: string) {
   await retiro.confirmarTienda();
   await expect(retiro.root, 'el drawer se cierra al confirmar').toBeHidden({ timeout: 60000 });
   await retiro.cerrarLoginSiAparece();
-  await expect(botonEntrega(page), 'el header muestra la tienda').toContainText(nombre, { timeout: 30000 });
+  // El header muestra la tienda sin el prefijo «Unimarc».
+  await expect(botonEntrega(page), 'el header muestra la tienda').toContainText(nombre.replace(/^unimarc\s+/i, ''), { timeout: 30000 });
   await home.capturarEvidencia(cp, 'pre', `precondición: ${nombre} seteada`, { elemento: home.header.barraDelSitio });
   return home;
 }
@@ -158,6 +162,26 @@ function definir(L: 'D' | 'M', sufijo: 'Desktop' | 'Mobile') {
     await expect(primera.locator('input[type="radio"]')).toHaveCount(1);
     expect((await primera.innerText()).split('\n').filter((s) => s.trim()).length, 'nombre y dirección').toBeGreaterThanOrEqual(2);
     await retiro.modal.capturarModal(cp('001'));
+  });
+
+  test(T('002', 'El listado solo muestra tiendas activas con el flag de retiro en tienda'), async ({ page, testData }) => {
+    const activa = token(testData, 'TIENDA_RETIRO_001')!;
+    const sinFlag = token(testData, 'TIENDA_SIN_FLAG_RETIRO')!;
+    const inactiva = token(testData, 'TIENDA_INACTIVA')!;
+    const { retiro } = await abrirRetiro(page, cp('002'));
+    const corto = (n: string) => n.replace(/^unimarc\s+/i, '');
+    await retiro.buscar(corto(activa));
+    await retiro.modal.capturarModal(cp('002'), 7, `búsqueda «${corto(activa)}»`);
+    expect(await retiro.nombres(), `${activa} aparece`).toContain(activa);
+    for (const [n, etiqueta] of [[sinFlag, 'sin flag de retiro'], [inactiva, 'inactiva']] as const) {
+      await retiro.buscar(corto(n));
+      await page.waitForTimeout(800);
+      await retiro.modal.capturarModal(cp('002'), 7, `búsqueda «${corto(n)}» (${etiqueta})`);
+      const nombres = await retiro.nombres().catch(() => [] as string[]);
+      test.info().annotations.push({ type: 'Búsqueda', description: `«${corto(n)}» (${etiqueta}): ${JSON.stringify(nombres)}` });
+      expect(nombres.map((x) => x.toLowerCase()), `${n} (${etiqueta}) no aparece`).not.toContain(n.toLowerCase());
+    }
+    await retiro.modal.capturarModal(cp('002'));
   });
 
   test(T('003', 'Con tienda de retiro seteada esta aparece marcada al inicio del listado'), async ({ page, testData }) => {
@@ -350,6 +374,41 @@ function definir(L: 'D' | 'M', sufijo: 'Desktop' | 'Mobile') {
     await home.capturarEvidencia(cp('013'));
   });
 
+  test(T('015', 'Un invitado con carro que confirma una tienda ve el modal No se te escapen'), async ({ page, testData }) => {
+    const nombre = token(testData, 'TIENDA_RETIRO_001')!;
+    test.setTimeout(360000);
+    const direccion = token(testData, 'DIRECCION_DESPACHO_001')!;
+    // Precondición (declarada 2026-12-23): entrega activa {DIRECCION_DESPACHO_001} (tienda 581, distinta de la de retiro) y carro con {SKU_VALID_001}.
+    const home = await new PaginaHabilitada(page).goto();
+    await home.cookies.aceptarSiAparece();
+    await home.header.storeLocator.click();
+    const modal = await new MetodoEntregaModal(page).esperarAbierto();
+    await modal.campoBusqueda.fill(direccion);
+    const [calle, comuna] = direccion.split(',').map((x) => x.trim());
+    await modal.sugerencias.filter({ hasText: calle }).filter({ hasText: comuna ?? '' }).first().click();
+    const continuar = page.getByRole('button', { name: /continuar con detalles de la direcci[óo]n/i });
+    const agregar = page.getByRole('button', { name: /^agregar direcci[óo]n$/i });
+    await continuar.or(agregar).first().waitFor({ state: 'visible', timeout: 30000 });
+    if (await continuar.isVisible()) await continuar.click();
+    await agregar.click();
+    await home.header.storeLocator.filter({ hasText: calle }).waitFor({ state: 'visible', timeout: 45000 });
+    await agregarSkuValidoAlCarro(page, testData, cp('015'));
+    await new PaginaHabilitada(page).goto();
+    const retiro = new RetiroEnTienda(page);
+    await home.header.storeLocator.click();
+    await retiro.modal.esperarAbierto();
+    await retiro.modal.capturarModal(cp('015'), 4, 'Store Locator abierto');
+    await retiro.tab.click();
+    await retiro.esperarListado();
+    await retiro.modal.capturarModal(cp('015'), 6, 'listado de tiendas de Retiro en tienda');
+    await retiro.elegirTienda(nombre);
+    await retiro.modal.capturarModal(cp('015'), 8, 'tarjeta de la tienda');
+    await retiro.confirmarTienda();
+    const agotarse = page.getByRole('dialog').filter({ hasText: /algunos productos podr[ií]an agotarse/i }).first();
+    await expect(agotarse, 'modal «Algunos productos podrían agotarse» (B2C-122)').toBeVisible({ timeout: 45000 });
+    await retiro.modal.capturarModal(cp('015'), undefined, 'modal Algunos productos podrían agotarse', page);
+  });
+
   test(T('016', 'Un invitado que confirma una tienda sin cobertura va al flujo Sin cobertura'), async ({ page, testData }) => {
     const nombre = token(testData, 'TIENDA_RETIRO_SIN_COBERTURA')!;
     const { retiro } = await abrirRetiro(page, cp('016'), { capturar: false });
@@ -361,23 +420,64 @@ function definir(L: 'D' | 'M', sufijo: 'Desktop' | 'Mobile') {
     await retiro.modal.capturarModal(cp('016'), undefined, undefined, page);
   });
 
-  test(T('017', 'Un error al confirmar la tienda muestra el mensaje y mantiene la tienda anterior'), async ({ page, testData }) => {
-    const actual = token(testData, 'TIENDA_RETIRO_001')!;
-    const otra = token(testData, 'TIENDA_RETIRO_002')!;
-    const home = await setearTienda(page, cp('017'), actual);
-    const retiro = new RetiroEnTienda(page);
-    // {SETEO_ENTREGA_API_ENDPOINT} tal como lo declara la planilla (el bloqueo de DevTools)
-    await page.route(token(testData, 'SETEO_ENTREGA_API_ENDPOINT')!, (r) => r.abort());
-    await home.header.storeLocator.click();
-    await retiro.modal.esperarAbierto();
-    await retiro.tab.click();
-    await retiro.esperarListado();
-    await retiro.elegirTienda(otra);
-    await retiro.modal.capturarModal(cp('017'), 7, `${otra} seleccionada, con el endpoint bloqueado`);
-    await retiro.confirmarTienda();
-    const mensaje = page.getByText(/lo sentimos, no pudimos cambiar la tienda de retiro/i).locator('visible=true').first();
-    await expect(mensaje, 'mensaje de error al confirmar').toBeVisible({ timeout: 30000 });
-    await retiro.modal.capturarModal(cp('017'), undefined, undefined, page);
+  // El service worker de la PWA saca las requests de page.route en WebKit: el 017 corre sin él.
+  test.describe(`${cp('017')} sin service worker`, () => {
+    test.use({ serviceWorkers: 'block' });
+    test(T('017', 'Un error al confirmar la tienda muestra el mensaje y mantiene la tienda anterior'), async ({ page, testData }) => {
+      test.setTimeout(360000);
+      const actual = token(testData, 'TIENDA_RETIRO_001')!;
+      const otra = token(testData, 'TIENDA_RETIRO_002')!;
+      const home = await setearTienda(page, cp('017'), actual);
+      const retiro = new RetiroEnTienda(page);
+      // {SETEO_ENTREGA_API_ENDPOINT} (POST smu-delivery …/apply desde 2026-12-23), el bloqueo de DevTools.
+      const endpoint = token(testData, 'SETEO_ENTREGA_API_ENDPOINT')!;
+      let bloqueadas = 0;
+      await page.route(endpoint, (r) => {
+        if (r.request().method() === 'GET') return r.continue();
+        bloqueadas++;
+        return r.abort('failed');
+      });
+      await home.header.storeLocator.click();
+      await retiro.modal.esperarAbierto();
+      await retiro.tab.click();
+      await retiro.esperarListado();
+      await retiro.elegirTienda(otra);
+      await retiro.modal.capturarModal(cp('017'), 7, `${otra} seleccionada, con el endpoint bloqueado`);
+      // Registra cualquier aviso que aparezca (un toast breve no se pierde).
+      await page.evaluate(() => {
+        const w = window as unknown as { __avisos: { t: number; txt: string }[] };
+        w.__avisos = [];
+        const t0 = performance.now();
+        new MutationObserver((ms) => {
+          for (const m of ms) for (const n of Array.from(m.addedNodes)) {
+            const txt = ((n as HTMLElement).innerText ?? n.textContent ?? '').trim();
+            if (txt && txt.length < 300 && /error|no pudimos|lo sentimos|int[eé]ntalo/i.test(txt)) w.__avisos.push({ t: Math.round(performance.now() - t0), txt });
+          }
+        }).observe(document.body, { childList: true, subtree: true });
+      });
+      await retiro.confirmarTienda();
+      const mensaje = page.getByText(/no pudimos cambiar/i).locator('visible=true').first();
+      const vio = await mensaje.waitFor({ state: 'visible', timeout: 30000 }).then(() => true, () => false);
+      const texto = vio ? ((await mensaje.textContent()) ?? '').trim() : '';
+      test.info().annotations.push({ type: 'Mensaje', description: `requests bloqueadas: ${bloqueadas}; mensaje: «${texto}»` });
+      const avisos = await page.evaluate(() => (window as unknown as { __avisos: unknown[] }).__avisos).catch(() => []);
+      test.info().annotations.push({ type: 'Avisos observados', description: JSON.stringify(avisos) });
+      const headerTras = ((await botonEntrega(page).textContent().catch(() => '')) ?? '').trim();
+      test.info().annotations.push({ type: 'Header tras confirmar', description: headerTras });
+      await retiro.modal.capturarModal(cp('017'), 8, 'mensaje tras confirmar con el endpoint bloqueado', page);
+      expect(bloqueadas, '{SETEO_ENTREGA_API_ENDPOINT} se llama al confirmar').toBeGreaterThan(0);
+      expect.soft(texto, 'mensaje de error esperado').toMatch(/lo sentimos, no pudimos cambiar la tienda de retiro\. int[eé]ntalo nuevamente\./i);
+      await page.unroute(endpoint);
+      await page.keyboard.press('Escape').catch(() => {});
+      expect.soft(headerTras, `el header sigue mostrando ${actual}`).toContain(actual.replace(/^unimarc\s+/i, ''));
+      // Tras recargar, la tienda que quedó guardada en la sesión.
+      await page.reload();
+      await home.waitUntilReady().catch(() => {});
+      const headerRecarga = ((await botonEntrega(page).textContent({ timeout: 30000 }).catch(() => '')) ?? '').trim();
+      test.info().annotations.push({ type: 'Header tras recargar', description: headerRecarga });
+      await expect(botonEntrega(page), `${actual} permanece activa`).toContainText(actual.replace(/^unimarc\s+/i, ''), { timeout: 30000 });
+      await home.capturarEvidencia(cp('017'), undefined, `${actual} sigue activa`, { elemento: home.header.barraDelSitio });
+    });
   });
 
   // D/M-018 — Logueado: confirma tienda de retiro y valida OTP antes de setearla.

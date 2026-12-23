@@ -35,7 +35,8 @@ export class ShelfCarro {
     this.root = page
       .locator('main div')
       .filter({ has: linkEliminar })
-      .filter({ has: page.locator(`img[alt="${nombreProducto}"]`) })
+      // Un producto sin foto (p. ej. los QA de prueba) muestra un placeholder sin `alt`: se acepta el nombre.
+      .filter({ has: page.locator(`img[alt="${nombreProducto}"]`).or(page.getByText(nombreProducto)) })
       .last();
   }
 

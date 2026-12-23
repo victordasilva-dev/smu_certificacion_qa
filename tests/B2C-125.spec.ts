@@ -22,8 +22,8 @@ import { CarroPage } from './pages/CarroPage';
  * ~100 s, cada caso que necesita un correo nuevo espera esa ventana (`enfriar`) y toma el candado de
  * la casilla (`conCandado`) mientras dura el flujo.
  *
- * Sin `test()` (Bloqueado Data; el Excel de data no tiene fila para el token): D/M-005
- * ({OTP_CON_LETRAS}) y D/M-011 y 013 ({OTP_INCORRECTO}).
+ * 013 bloquea la casilla 10 minutos (5 incorrectos): corre en «Esperas largas», al final y en una
+ * corrida propia; D y M no pueden ir uno detrás del otro sin esa espera (el propio caso la cubre).
  *
  * Los casos que guardan una dirección (007, 008, 014) o fijan una tienda dejan la cuenta como estaba
  * al terminar: vuelven a elegir «Casa» (con su OTP) y eliminan las copias de {DIRECCION_OTRA_TIENDA}.
@@ -165,6 +165,17 @@ async function agotarseSiAparece(page: Page): Promise<void> {
 }
 
 /**
+ * Desde el 2026-11-16 el sitio puede saltarse el paso del pin («Continuar con detalles de la dirección»)
+ * y abrir directo «Detalles de la dirección» con «Agregar dirección»: el botón es opcional.
+ */
+async function continuarADetalles(modal: MetodoEntregaModal): Promise<void> {
+  const continuar = modal.confirmacionPin.getByRole('button', { name: /continuar con detalles de la direcci[óo]n/i });
+  const agregar = modal.confirmacionPin.getByRole('button', { name: /^agregar direcci[óo]n$/i });
+  await expect(continuar.or(agregar).first()).toBeVisible({ timeout: 30000 });
+  if (await continuar.isVisible()) await continuar.click();
+}
+
+/**
  * Pasos 1-6 de los TC de dirección: Home con sesión, Store Locator, {DIRECCION_OTRA_TIENDA} elegida
  * de las sugerencias y «Confirmar dirección» (en el sitio: «Continuar con detalles de la dirección»
  * y «Agregar dirección»). Devuelve el modal OTP abierto.
@@ -191,7 +202,7 @@ async function llegarAlOtp(page: Page, testData: LoadedTestData, cp: string) {
   await modal.elegirSugerencia(dir, texto);
   await modal.capturarModal(cp, 5, 'dirección elegida de las sugerencias', page);
   const desde = marcaOtp();
-  await modal.confirmacionPin.getByRole('button', { name: /continuar con detalles de la direcci[óo]n/i }).click();
+  await continuarADetalles(modal);
   await modal.confirmacionPin.getByRole('button', { name: /^agregar direcci[óo]n$/i }).click();
   const otp = new OtpEntregaModal(page);
   await esperarOtpAbierto(page, otp);
@@ -304,6 +315,26 @@ async function guestSinHorarios(browser: Browser, page: Page, testData: LoadedTe
   }
 }
 
+interface Validacion {
+  reason?: string;
+  remainingAttempts?: number;
+  lockedUntil?: string | null;
+}
+
+/** La validación del código viaja en el POST …/smu-delivery/…/apply con `otpCode`; su respuesta trae `otp`. */
+async function esperarValidacion(page: Page): Promise<Validacion | null> {
+  const r = await page
+    .waitForResponse((x) => /smu-delivery\/v1\/organizations\/[^/]+\/apply/.test(x.url()) && /otpCode/.test(x.request().postData() ?? ''), { timeout: 30000 })
+    .catch(() => null);
+  if (!r) return null;
+  const cuerpo = await r.json().catch(() => ({}));
+  return (cuerpo?.otp as Validacion) ?? {};
+}
+
+function esRojo([r, g, b]: number[]): boolean {
+  return r > 200 && g < 130 && b < 130;
+}
+
 test.describe('B2C-125 — Autenticación requerida (OTP al cambiar dirección o tienda)', () => {
   test.describe.configure({ timeout: 420000 });
 
@@ -371,6 +402,45 @@ test.describe('B2C-125 — Autenticación requerida (OTP al cambiar dirección o
           await expect(otp.campo(1), 'el foco pasa al segundo campo').toBeFocused({ timeout: 3000 });
           await home.capturarEvidencia(cp('004'), 7, 'primer dígito escrito y foco en el segundo campo');
           await home.capturarEvidencia(cp('004'));
+          await otp.cerrar.click();
+        });
+      });
+
+      test(T('005', 'Los campos OTP no aceptan letras, símbolos ni espacios'), { tag: '@otp' }, async ({ page, testData }) => {
+        await conCuenta(testData, false, async () => {
+          const { home, otp } = await llegarAlOtp(page, testData, cp('005'));
+          const entrada = token(testData, 'OTP_CON_LETRAS')!;
+          const soloDigitos = entrada.replace(/\D/g, '');
+          await otp.campo(0).click();
+          await page.keyboard.type(entrada, { delay: 60 });
+          const valores = await otp.valores();
+          nota('Escrito → ingresado', `«${entrada}» → «${valores}»`);
+          await home.capturarEvidencia(cp('005'), 7, `escrito «${entrada}»: quedan «${valores}»`);
+          expect(valores, 'las letras, símbolos y espacios no se ingresan').toMatch(/^\d*$/);
+          expect(valores, 'los dígitos sí se ingresan').toBe(soloDigitos);
+          await home.capturarEvidencia(cp('005'));
+          await otp.cerrar.click();
+        });
+      });
+
+      test(T('011', 'Un código incorrecto marca los campos en rojo con Código inválido'), { tag: '@otp' }, async ({ page, testData }) => {
+        await conCuenta(testData, false, async () => {
+          const { home, otp } = await llegarAlOtp(page, testData, cp('011'));
+          const malo = token(testData, 'OTP_INCORRECTO')!;
+          await otp.escribir(malo);
+          await home.capturarEvidencia(cp('011'), 7, 'código incorrecto ingresado');
+          const resp = esperarValidacion(page);
+          await otp.continuar.click();
+          const r = await resp;
+          nota('Respuesta de la validación', `reason=${r?.reason}; remainingAttempts=${r?.remainingAttempts}`);
+          await expect(otp.codigoInvalido, '«Código inválido»').toBeVisible({ timeout: 15000 });
+          const borde = await otp.colorBorde(0);
+          nota('Borde del primer campo', borde.join(','));
+          await home.capturarEvidencia(cp('011'), 8, 'Código inválido y campos en rojo');
+          expect(esRojo(borde), `los campos se pintan en rojo (borde rgb ${borde.join(',')})`).toBe(true);
+          expect(r?.reason, 'el código es rechazado').toBe('invalid');
+          expect(r?.remainingAttempts, 'el intento queda contabilizado (quedan menos de 5)').toBeLessThan(5);
+          await home.capturarEvidencia(cp('011'));
           await otp.cerrar.click();
         });
       });
@@ -522,6 +592,8 @@ test.describe('B2C-125 — Autenticación requerida (OTP al cambiar dirección o
         });
       });
 
+      // En WebKit, page.route solo ve el POST …/apply con los service workers bloqueados (B2C-121/122).
+      test.describe(() => { test.use({ serviceWorkers: 'block' });
       test(T('017', 'Con OTP correcto un error al guardar muestra el toast y no cambia la dirección'), { tag: '@otp' }, async ({ page, testData }) => {
         await conCuenta(testData, true, async () => {
           const { home, otp, desde, calle, numero } = await llegarAlOtp(page, testData, cp('017'));
@@ -553,6 +625,7 @@ test.describe('B2C-125 — Autenticación requerida (OTP al cambiar dirección o
           }
         });
       });
+      });
 
       test(T('019', 'Con OTP correcto y una dirección sin horarios se deriva al modal Sin horarios disponibles'), { tag: '@otp' }, async ({ page, browser, testData }) => {
         // La precondición es de la data: {DIRECCION_SIN_SLA} con cobertura y sin SLAs. Se comprueba como invitado, sin gastar OTP.
@@ -572,7 +645,7 @@ test.describe('B2C-125 — Autenticación requerida (OTP al cambiar dirección o
           const dir = token(testData, 'DIRECCION_SIN_SLA')!;
           await modal.elegirSugerencia(dir, new RegExp(escapar(dir.match(/\d+/)![0])));
           const desde = marcaOtp();
-          await modal.confirmacionPin.getByRole('button', { name: /continuar con detalles de la direcci[óo]n/i }).click();
+          await continuarADetalles(modal);
           await modal.confirmacionPin.getByRole('button', { name: /^agregar direcci[óo]n$/i }).click();
           const otp = new OtpEntregaModal(page);
           await esperarOtpAbierto(page, otp);
@@ -768,6 +841,83 @@ test.describe('B2C-125 — Autenticación requerida (OTP al cambiar dirección o
           await expect(toast.getByRole('button', { name: /solicitar/i }), 'botón «Solicitar»').toBeVisible();
           await home.capturarEvidencia(cp);
           await otp.cerrar.click().catch(() => {});
+        });
+
+        test(`TC-B2C125-${L}-013 · Al quinto código incorrecto se bloquea el reenvío por 10 minutos [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+          test.setTimeout(1_200_000);
+          const cp = `TC-B2C125-${L}-013`;
+          const malo = token(testData, 'OTP_INCORRECTO')!;
+          // Un código nuevo: si quedara uno vigente con intentos gastados, el bloqueo llegaría antes del quinto.
+          await enfriar();
+          await conCandado(correoDe(testData), async () => {
+            const { home, otp, desde } = await llegarAlOtp(page, testData, cp);
+            const correcto = await esperarOtp(correoDe(testData), desde, { digitos: 6 });
+            let aceptado = false;
+            try {
+              const restantes: (number | undefined)[] = [];
+              let hayToast = false;
+              let conX = false;
+              const toast = otp.toast(/ha superado el m[aá]ximo de intentos/i);
+              for (let i = 1; i <= 5; i++) {
+                await otp.borrar();
+                await otp.escribir(malo);
+                const resp = esperarValidacion(page);
+                await otp.continuar.click();
+                restantes.push((await resp)?.remainingAttempts);
+                if (i < 5) {
+                  await expect(otp.codigoInvalido, `intento ${i}: «Código inválido»`).toBeVisible({ timeout: 15000 });
+                } else {
+                  // El toast dura pocos segundos: se lee y se captura en el acto.
+                  hayToast = await toast.waitFor({ state: 'visible', timeout: 15000 }).then(() => true, () => false);
+                  conX = hayToast && (await toast.getByRole('button').first().isVisible().catch(() => false));
+                  await home.capturarEvidencia(cp, 7, 'tras el quinto código incorrecto');
+                }
+              }
+              nota('Intentos restantes tras cada incorrecto', JSON.stringify(restantes));
+              const t0 = Date.now();
+
+              // Paso 8: el código correcto recibido.
+              const habilitados = await otp.campos.evaluateAll((els) => els.filter((e) => !(e as HTMLInputElement).disabled).length);
+              nota('Campos habilitados tras el bloqueo', `${habilitados} de 6`);
+              if (habilitados) {
+                await otp.borrar().catch(() => {});
+                await otp.escribir(correcto).catch(() => {});
+              } else {
+                await otp.campo(0).click({ force: true, timeout: 3000 }).catch(() => {});
+                await page.keyboard.type(correcto, { delay: 40 });
+              }
+              await otp.continuar.click({ timeout: 3000 }).catch(() => {});
+              aceptado = await otp.root.waitFor({ state: 'hidden', timeout: 15000 }).then(() => true, () => false);
+              nota('Código correcto tras el bloqueo', aceptado ? 'aceptado: el modal se cerró' : 'no aceptado: el modal sigue abierto');
+              await home.capturarEvidencia(cp, 8, 'código correcto ingresado tras el bloqueo');
+
+              // «Reenviar» bloqueado por 10 minutos: se observa cada 30 s durante 9,5 minutos.
+              let reenviarAntes: number | null = null;
+              while (!aceptado && Date.now() - t0 < 570_000) {
+                if (await otp.reenviar.isVisible().catch(() => false)) {
+                  reenviarAntes = Math.round((Date.now() - t0) / 1000);
+                  break;
+                }
+                await page.mouse.move(10 + (Date.now() % 50), 10).catch(() => {});
+                await page.waitForTimeout(30_000);
+              }
+              await home.capturarEvidencia(cp, 9, reenviarAntes === null ? 'a los 9,5 min «Reenviar» sigue bloqueado' : `«Reenviar» disponible a los ${reenviarAntes} s`);
+              nota('«Reenviar» durante el bloqueo', reenviarAntes === null ? 'no aparece en 9,5 min' : `aparece a los ${reenviarAntes} s`);
+
+              expect(hayToast, 'toast «Ha superado el máximo de intentos. Por seguridad, vuelve a intentarlo en 10 minutos»').toBe(true);
+              expect(conX, 'el toast trae la X').toBe(true);
+              expect(aceptado, 'el código correcto ya no es aceptado').toBe(false);
+              expect(reenviarAntes, '«Reenviar» queda bloqueado por 10 minutos').toBeNull();
+              await home.capturarEvidencia(cp);
+            } finally {
+              if (aceptado) {
+                marcarConsumo();
+                await restaurarCuenta(page, testData);
+              } else {
+                await otp.cerrar.click().catch(() => {});
+              }
+            }
+          });
         });
       });
     }

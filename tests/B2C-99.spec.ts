@@ -16,7 +16,7 @@ import { PDPPage } from './pages/PDPPage';
 /**
  * B2C-99 — Confirmar dirección con PIN en mapa (planilla SP2, 74 TC: 37 Desktop + 37 Mobile).
  *
- * Quedan sin `test()`: D-026 y M-026, Bloqueado Data ({PIN_UBICACION_API_ENDPOINT} vacío).
+ * D-026 y M-026 desde 2026-12-22, con {PIN_UBICACION_API_ENDPOINT} = POST smu-delivery …/apply.
  *
  * El paso 6 de casi todos los TC dice que la sugerencia de Google lleva a "Detalles de la
  * dirección"; el sitio abre primero "Agregar nueva dirección" (el subflujo del PIN). Los TC que
@@ -186,7 +186,7 @@ async function otpSiAparece(page: Page, testData: LoadedTestData, desde: Date, e
 }
 
 /** Abre el Store Locator con sesión y devuelve las guardadas y la etiqueta de la activa. */
-async function guardadasDeLaCuenta(page: Page): Promise<{ modal: MetodoEntregaModal; guardadas: { etiqueta: string; direccion: string }[]; activa: string }> {
+async function guardadasDeLaCuenta(page: Page): Promise<{ modal: MetodoEntregaModal; guardadas: { etiqueta: string; direccion: string }[]; activa: string; activaTxt: string }> {
   const home = await new PaginaHabilitada(page).goto();
   await home.header.esperarDireccionEnStoreLocator().catch(() => '');
   await home.header.storeLocator.click();
@@ -200,13 +200,16 @@ async function guardadasDeLaCuenta(page: Page): Promise<{ modal: MetodoEntregaMo
   }
   if (!guardadas.length) throw new Error('No se pudo leer la lista de direcciones guardadas de la cuenta');
   const activaTxt = ((await modal.direccionActiva.textContent().catch(() => '')) ?? '').trim();
-  const activa = (guardadas.find((g) => g.etiqueta === activaTxt) ?? guardadas.find((g) => activaTxt && g.direccion.startsWith(activaTxt)))?.etiqueta ?? '';
-  return { modal, guardadas, activa };
+  const activa = (guardadas.find((g) => g.etiqueta === activaTxt)
+    ?? guardadas.find((g) => activaTxt && g.direccion.startsWith(activaTxt))
+    // El texto de la activa puede venir como «<etiqueta truncada><dirección completa>».
+    ?? guardadas.find((g) => activaTxt && activaTxt.includes(g.direccion) && activaTxt.startsWith(g.etiqueta)))?.etiqueta ?? '';
+  return { modal, guardadas, activa, activaTxt };
 }
 
 /** Precondición "{USER_AUTH_001} no tiene guardada la dirección usada en el caso". */
-async function verificarNoGuardada(page: Page, direccion: string): Promise<{ guardadas: { etiqueta: string; direccion: string }[]; activa: string }> {
-  const { modal, guardadas, activa } = await guardadasDeLaCuenta(page);
+async function verificarNoGuardada(page: Page, direccion: string): Promise<{ guardadas: { etiqueta: string; direccion: string }[]; activa: string; activaTxt: string }> {
+  const { modal, guardadas, activa, activaTxt } = await guardadasDeLaCuenta(page);
   const calleNumero = direccion.split(',')[0].trim().toLowerCase();
   const ya = guardadas.filter((g) => g.direccion.toLowerCase().startsWith(calleNumero) || g.etiqueta.toLowerCase().startsWith(calleNumero.slice(0, 15)));
   await modal.cerrarConX().catch(() => page.keyboard.press('Escape'));
@@ -214,7 +217,7 @@ async function verificarNoGuardada(page: Page, direccion: string): Promise<{ gua
     nota('Precondición', `La cuenta {USER_AUTH_001} ya tiene guardada ${direccion} (${ya.map((g) => `«${g.etiqueta}»`).join(', ')}).`);
     throw new Error(`PRECONDICION_NO_CUMPLE: {USER_AUTH_001} ya tiene guardada «${direccion}»`);
   }
-  return { guardadas, activa };
+  return { guardadas, activa, activaTxt };
 }
 
 /** Deja la cuenta como estaba: vuelve a la activa anterior y elimina la guardada que creó el caso. */
@@ -223,8 +226,9 @@ async function restaurarCuenta(page: Page, testData: LoadedTestData, activaPrevi
     const { modal, guardadas } = await guardadasDeLaCuenta(page);
     // Solo se borra lo que creó el caso: nunca con la lista previa vacía, y solo la de su dirección.
     if (!previas.length) throw new Error('lista previa vacía: no se elimina nada');
-    const linea = direccionCaso.split(',')[0].trim().toLowerCase().slice(0, 12);
-    const nuevas = guardadas.filter((g) => !previas.some((p) => p.etiqueta === g.etiqueta) && g.direccion.toLowerCase().includes(linea.split(' ').pop()!));
+    // La precondición del caso garantiza que su dirección no estaba guardada: las que tengan esa calle y número las creó el caso.
+    const calleNumero = direccionCaso.split(',')[0].trim().toLowerCase();
+    const nuevas = guardadas.filter((g) => g.direccion.toLowerCase().startsWith(calleNumero) && !previas.some((p) => p.etiqueta === g.etiqueta));
     if (activaPrevia && guardadas.some((g) => g.etiqueta === activaPrevia)) {
       const desde = marcaOtp();
       await modal.elegirGuardada(activaPrevia);
@@ -252,22 +256,50 @@ async function guardarComoLogueado(page: Page, testData: LoadedTestData, cp: str
     .locator('[role="radio"][aria-checked="true"]')
     .first()
     .evaluate((e) => ({ nombre: e.getAttribute('aria-label'), svg: e.querySelector('svg')?.innerHTML ?? '' }));
+  const iconosEtiquetas = await r.pin.detalles
+    .locator('[role="radio"]')
+    .evaluateAll((es) => es.map((e) => ({ nombre: e.getAttribute('aria-label') ?? '', svg: e.querySelector('svg')?.innerHTML ?? '' })));
   const desde = marcaOtp();
   await r.pin.botonAgregarDireccion.click();
   const huboOtp = await otpSiAparece(page, testData, desde, 30000);
   nota('OTP', huboOtp ? 'Se validó el código OTP de «Autenticación requerida».' : 'No apareció «Autenticación requerida».');
   await page.waitForTimeout(4000);
-  const { modal, guardadas } = await guardadasDeLaCuenta(page);
+  // Recién guardada, la dirección se pinta en «Dirección de despacho» sin forma de tarjeta; tras recargar
+  // aparece como una tarjeta más. Se relee (recargando) hasta encontrarla.
+  const calleNumero = direccion.split(',')[0].trim().toLowerCase();
+  let lectura = await guardadasDeLaCuenta(page);
+  let nueva = lectura.guardadas.find((g) => g.direccion.toLowerCase().startsWith(calleNumero));
+  // Mientras es la activa, la dirección se muestra solo en «Dirección de despacho» y no como tarjeta:
+  // se vuelve a la activa anterior para que la nueva quede en «Direcciones guardadas».
+  if (!nueva) {
+    const previa = lectura.guardadas.find((g) => previo.activaTxt.includes(g.direccion) && !g.direccion.toLowerCase().startsWith(calleNumero));
+    if (previa) {
+      nota('Lectura', `La dirección nueva quedó como activa («${lectura.activaTxt}»); se vuelve a «${previa.etiqueta}» para leerla como tarjeta.`);
+      const d2 = marcaOtp();
+      await lectura.modal.elegirGuardada(previa.etiqueta);
+      await otpSiAparece(page, testData, d2, 20000);
+      await page.waitForTimeout(4000);
+    }
+  }
+  for (let i = 0; i < 3 && !nueva; i++) {
+    // Elegir otra guardada ya cierra el drawer: cerrarlo solo si sigue abierto, y sin esperar indefinidamente.
+    if (await lectura.modal.root.isVisible().catch(() => false)) {
+      await Promise.race([lectura.modal.cerrarConX(), page.waitForTimeout(10000)]).catch(() => page.keyboard.press('Escape').catch(() => {}));
+    }
+    await page.waitForTimeout(3000);
+    lectura = await guardadasDeLaCuenta(page);
+    nueva = lectura.guardadas.find((g) => g.direccion.toLowerCase().startsWith(calleNumero));
+  }
+  const { modal, guardadas } = lectura;
   await modal.capturarModal(cp, 9, 'direcciones guardadas de la cuenta');
-  const nueva = guardadas.find((g) => !previo.guardadas.some((p) => p.etiqueta === g.etiqueta));
-  return { modal, nueva, guardadas, previo, iconoPinPorDefecto, direccion };
+  return { modal, nueva, guardadas, previo, iconoPinPorDefecto, iconosEtiquetas, direccion };
 }
 
 // --- Casos ---------------------------------------------------------------------------------------
 
 type Caso = (args: { page: Page; testData: LoadedTestData; cp: string }) => Promise<void>;
 
-const CASOS: { n: string; nombre: string; logueado?: boolean; cuerpo: Caso }[] = [
+const CASOS: { n: string; nombre: string; logueado?: boolean; sinServiceWorker?: boolean; cuerpo: Caso }[] = [
   {
     n: '001',
     nombre: 'la pantalla Detalles de la dirección muestra todos sus elementos',
@@ -658,7 +690,8 @@ const CASOS: { n: string; nombre: string; logueado?: boolean; cuerpo: Caso }[] =
     n: '025',
     nombre: 'la cobertura se valida con las coordenadas del PIN ajustado y no con el texto',
     cuerpo: async ({ page, testData, cp }) => {
-      const declarado = token(testData, 'STORE_LOCATOR_API_ENDPOINT')!;
+      // Desde 2026-12-22 la fila declara {PIN_UBICACION_API_ENDPOINT} (POST smu-delivery …/apply), que es el que lleva las coordenadas.
+      const declarado = (token(testData, 'PIN_UBICACION_API_ENDPOINT') || token(testData, 'STORE_LOCATOR_API_ENDPOINT'))!;
       const patron = new RegExp(escapar(declarado.replace(/^\*:\/\//, '')).replace(/\\\*/g, '.*'));
       const vistas: { url: string; cuerpo: string }[] = [];
       page.on('request', (q: Request) => {
@@ -683,6 +716,62 @@ const CASOS: { n: string; nombre: string; logueado?: boolean; cuerpo: Caso }[] =
       const lat = coords.latitude ?? coords.lat;
       const lng = coords.longitude ?? coords.lng;
       expect(Math.abs(lat - r.centroDetalles!.lat) + Math.abs(lng - r.centroDetalles!.lng), 'lat/lng del PIN ajustado, distintas de la dirección original').toBeGreaterThan(0.00005);
+    },
+  },
+  {
+    n: '026',
+    nombre: 'un error al guardar el PIN redirige al buscador con el toast de error',
+    sinServiceWorker: true,
+    cuerpo: async ({ page, testData, cp }) => {
+      const declarado = token(testData, 'PIN_UBICACION_API_ENDPOINT')!;
+      const patron = new RegExp(escapar(declarado.replace(/^\*:\/\//, '')).replace(/\\\*/g, '.*'));
+      const r = await hastaAjuste(page, testData, cp);
+      await r.pin.arrastrarPin(r.pin.agregar, DENTRO(r.radio));
+      await r.pin.capturar(cp, 9, 'PIN movido dentro del radio');
+      const vistas: string[] = [];
+      page.on('request', (q: Request) => { if (/smu-delivery/.test(q.url())) vistas.push(`${q.method()} ${q.url().replace(/^https?:\/\/[^/]+/, '').split('?')[0]}`); });
+      let bloqueadas = 0;
+      await page.route((u) => patron.test(u.href), (route) => {
+        if (route.request().method() !== 'GET') { bloqueadas++; return route.abort('failed'); }
+        return route.continue();
+      });
+      // Paso 10: «Continuar con detalles de la dirección». Ese paso no llama a ninguna API: el PIN viaja
+      // recién en «Agregar dirección» (POST …/apply). Con OK del usuario (2026-12-23) el error se simula ahí.
+      await r.pin.botonContinuar.click();
+      await expect(r.pin.detalles, '«Detalles de la dirección»').toBeVisible({ timeout: 45000 });
+      nota('Adaptación', 'El paso 10 no llama a ninguna API; el bloqueo de {PIN_UBICACION_API_ENDPOINT} se aplica al hacer clic en «Agregar dirección», donde viaja el PIN (acordado con el usuario el 2026-12-23).');
+      await page.evaluate(() => {
+        const w = window as unknown as { __avisos: { t: number; txt: string }[] };
+        w.__avisos = [];
+        const t0 = performance.now();
+        new MutationObserver((ms) => {
+          for (const m of ms) for (const n of Array.from(m.addedNodes)) {
+            const txt = ((n as HTMLElement).innerText ?? n.textContent ?? '').trim();
+            if (txt && txt.length < 300 && /error|ocurri|intenta|problema|no pudimos/i.test(txt)) w.__avisos.push({ t: Math.round(performance.now() - t0), txt });
+          }
+        }).observe(document.body, { childList: true, subtree: true });
+      });
+      await r.pin.botonAgregarDireccion.click();
+      // Cualquier toast de error: el texto esperado por CA10 o el genérico del sitio.
+      const aviso = page.getByText(/ha ocurrido un error|no pudimos procesar tu solicitud/i).locator('visible=true').first();
+      const vioAviso = await aviso.waitFor({ state: 'visible', timeout: 30000 }).then(() => true, () => false);
+      if (vioAviso) await r.pin.capturar(cp, 10, 'toast tras «Agregar dirección» con el guardado del PIN fallando', page);
+      const textoAviso = vioAviso ? ((await aviso.textContent().catch(() => '')) ?? '').trim() : '';
+      const contenedor = aviso.locator('xpath=ancestor::*[.//button][1]');
+      const tieneX = vioAviso && (await contenedor.getByRole('button').first().isVisible().catch(() => false));
+      nota('Requests smu-delivery tras Agregar dirección', vistas.join(' || ') || '(ninguna)');
+      nota('Avisos observados', JSON.stringify(await page.evaluate(() => (window as unknown as { __avisos: unknown[] }).__avisos)));
+      nota('Toast', `texto: «${textoAviso}»; con X: ${tieneX}`);
+      if (!bloqueadas) {
+        throw new Error(`ENDPOINT_NO_LLAMADO: {PIN_UBICACION_API_ENDPOINT} no se llama al agregar la dirección tras mover el PIN; requests vistas: ${vistas.join(' | ') || 'ninguna'}`);
+      }
+      await expect(r.modal.campoBusqueda, 'vuelve al buscador de direcciones del Store Locator').toBeVisible({ timeout: 20000 });
+      await expect(r.pin.agregar, 'sale de «Agregar nueva dirección»').toBeHidden();
+      await expect(r.pin.detalles, 'sale de «Detalles de la dirección»').toBeHidden();
+      await r.pin.capturar(cp, 11, 'buscador del Store Locator tras el error', page);
+      expect.soft(tieneX, 'el toast tiene X para cerrarlo').toBe(true);
+      expect(textoAviso, 'toast «Ha ocurrido un error» (CA10)').toMatch(/ha ocurrido un error/i);
+      await page.unroute((u) => patron.test(u.href));
     },
   },
   {
@@ -822,8 +911,14 @@ const CASOS: { n: string; nombre: string; logueado?: boolean; cuerpo: Caso }[] =
       try {
         expect(g.nueva, 'se guarda una dirección nueva').toBeTruthy();
         const icono = await g.modal.tarjetaGuardada(g.nueva!.etiqueta).locator('svg').first().innerHTML();
-        nota('Ícono', `Por defecto en Detalles: «${g.iconoPinPorDefecto.nombre}»; en la guardada: ${icono === g.iconoPinPorDefecto.svg ? 'el mismo pin' : 'otro ícono'}`);
-        expect(icono, 'la guardada muestra el ícono de ubicación (pin)').toBe(g.iconoPinPorDefecto.svg);
+        // El radio seleccionado usa la variante rellena del ícono y la tarjeta la de contorno: se reconoce el pin
+        // por el trazo de su silueta (común a ambas variantes) y se descarta que sea el de otra etiqueta.
+        const PIN = 'a88.1,88.1,0,0,0-88,88';
+        const otras = g.iconosEtiquetas.filter((e) => !e.svg.includes(PIN)).map((e) => e.nombre);
+        nota('Ícono', `Por defecto en Detalles: «${g.iconoPinPorDefecto.nombre}» (${g.iconoPinPorDefecto.svg.includes(PIN) ? 'pin' : 'otro'}); etiquetas sin pin: ${otras.join(', ')}; en la guardada: ${icono.includes(PIN) ? 'pin (ubicación)' : 'otro ícono'}`);
+        expect(g.iconoPinPorDefecto.svg, 'la etiqueta por defecto es el pin').toContain(PIN);
+        expect(otras.length, 'Casa/Trabajo/Favorito no usan el pin').toBeGreaterThanOrEqual(3);
+        expect(icono, 'la guardada muestra el ícono de ubicación (pin)').toContain(PIN);
       } finally {
         await restaurarCuenta(page, testData, g.previo.activa, g.previo.guardadas, g.direccion);
       }
@@ -949,7 +1044,15 @@ test.describe('B2C-99 — Confirmar dirección con PIN en mapa', () => {
       test.use(vp);
       for (const c of CASOS) {
         const cp = `TC-B2C99-${letra}-${c.n}`;
-        test(`${cp} · Verificar que ${c.nombre} [${sufijo}] [${c.logueado ? 'Logueado' : 'Guest'}] (${sufijo})`, { tag: c.logueado ? ['@otp'] : [] }, async ({ page, testData }) => {
+        // Las requests del service worker de la PWA no pasan por page.route (WebKit): los casos que bloquean una API lo deshabilitan.
+        if ((c as { sinServiceWorker?: boolean }).sinServiceWorker) test.describe(`${cp} sin service worker`, () => {
+          test.use({ serviceWorkers: 'block' });
+          test(`${cp} · Verificar que ${c.nombre} [${sufijo}] [${c.logueado ? 'Logueado' : 'Guest'}] (${sufijo})`, { tag: c.logueado ? ['@otp'] : [] }, async ({ page, testData }) => {
+            await c.cuerpo({ page, testData, cp });
+            await new ConfirmacionPinModal(page).capturar(cp, undefined, undefined, page).catch(() => {});
+          });
+        });
+        else test(`${cp} · Verificar que ${c.nombre} [${sufijo}] [${c.logueado ? 'Logueado' : 'Guest'}] (${sufijo})`, { tag: c.logueado ? ['@otp'] : [] }, async ({ page, testData }) => {
           await c.cuerpo({ page, testData, cp });
           await new ConfirmacionPinModal(page).capturar(cp, undefined, undefined, page).catch(() => {});
         });

@@ -15,7 +15,13 @@ export class AgotarseModal {
   readonly root: Locator;
 
   constructor(private readonly page: Page) {
-    this.root = page.getByRole('dialog').filter({ hasText: /algunos productos podr[íi]an agotarse/i }).locator('visible=true').first();
+    // Por CSS y no getByRole: si el drawer del Store Locator se abre después (login con dirección
+    // heredada), Chakra le pone aria-hidden al modal y getByRole deja de encontrarlo aunque se vea.
+    this.root = page
+      .locator('[role="dialog"], [role="alertdialog"]')
+      .filter({ hasText: /algunos productos podr[íi]an agotarse/i })
+      .locator('visible=true')
+      .last();
   }
 
   get titulo(): Locator {
@@ -27,15 +33,15 @@ export class AgotarseModal {
   }
 
   get botonSi(): Locator {
-    return this.root.getByRole('button', { name: /^s[íi], continuar$/i });
+    return this.root.locator('button').filter({ hasText: /^\s*s[íi], continuar\s*$/i }).first();
   }
 
   get botonNo(): Locator {
-    return this.root.getByRole('button', { name: /^no, gracias$/i });
+    return this.root.locator('button').filter({ hasText: /^\s*no, gracias\s*$/i }).first();
   }
 
   get botonCerrar(): Locator {
-    return this.root.getByRole('button', { name: /^cerrar$/i });
+    return this.root.locator('button[aria-label="Cerrar" i], button[aria-label="Close" i]').first();
   }
 
   /**

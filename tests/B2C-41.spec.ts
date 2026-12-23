@@ -26,15 +26,26 @@ import { esperarOtp, marcaOtp } from './support/otp';
  * activa por defecto. B2C-41 la deja fuera de su alcance, así que estos TC la ignoran: verifican la
  * presencia, el orden relativo y el contenido de "Lo que más compro" y "Mis favoritos".
  *
- * Quedan sin `test()`: D/M-002 (la cuenta sin sugerencias no tiene método de entrega), D/M-007
- * (la cuenta declarada no tiene más de 24 My Usuals) y D/M-011 ({ADD_TO_CART_API_ENDPOINT} en TBD).
+ * D/M-002, 007 y 011 se agregaron el 2026-12-22, cuando la data quedó disponible: la cuenta sin
+ * sugerencias ya tiene método de entrega, la cuenta compradora tiene 27 My Usuals y
+ * {ADD_TO_CART_API_ENDPOINT} está cargado. En 011 el bloqueo de DevTools se reproduce con
+ * `page.route` sobre ese endpoint, solo para el POST que agrega.
  */
 
 const SESIONES: Record<string, string> = {
   COMPRADOR_USUALS_FAVORITOS_USER: '.qa/auth/b189-user.json',
   COMPRADOR_SOLO_USUALS_USER: '.qa/auth/b41-oneclick.json',
   COMPRADOR_SOLO_FAVORITOS_USER: '.qa/auth/b41-segundo.json',
+  // Hoy es la misma cuenta que COMPRADOR_USUALS_FAVORITOS_USER: comparte su sesión.
+  COMPRADOR_USUALS_MAS_24_USER: '.qa/auth/b189-user.json',
+  COMPRADOR_SIN_SUGERENCIAS_USER: '.qa/auth/b41-noaddress.json',
 };
+
+/** `*://host/ruta/*` (formato del token, el de DevTools) → RegExp para `page.route`. */
+function globARegex(glob: string): RegExp {
+  const cuerpo = glob.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^?#]*');
+  return new RegExp(`^${cuerpo.replace(/^\[\^\?#\]\*:/, 'https?:')}`);
+}
 
 type Cuenta = keyof typeof SESIONES;
 
@@ -314,6 +325,103 @@ test.describe('B2C-41 — Modal "¡Que no se te olviden!": productos sugeridos',
         await expect(page, 'sigue al paso de entrega (Mis Envíos)').toHaveURL(/\/checkout\/entrega/, { timeout: 30000 });
         await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
         await carro.capturarEvidencia(cp);
+      });
+
+      test(`TC-B2C41-${L}-002 · Sin sugerencias el modal no se muestra y el flujo continúa [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+        const cp = `TC-B2C41-${L}-002`;
+        await iniciarSesion(page, testData, 'COMPRADOR_SIN_SUGERENCIAS_USER');
+        await asegurarCarro(page, testData);
+        const carro = await new CarroPage(page).goto();
+        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+        await expect(carro.titulo).toBeVisible({ timeout: 30000 });
+        expect(pesos((await carro.subtotal.textContent()) ?? ''), 'subtotal ≥ mínimo de compra').toBeGreaterThanOrEqual(
+          Number(token(testData, 'MONTO_MINIMO_COMPRA')),
+        );
+        await carro.capturarEvidencia(cp, 2, 'carro cargado');
+
+        await carro.botonContinuarEntrega.click();
+        const modal = new SugeridosModal(page);
+        const salio = await Promise.race([
+          modal.root.waitFor({ state: 'visible', timeout: 30000 }).then(() => 'modal' as const),
+          page.waitForURL(/\/checkout\/entrega/, { timeout: 30000 }).then(() => 'entrega' as const),
+        ]).catch(() => 'nada' as const);
+        if (salio === 'modal') {
+          // Si el modal trae My Usuals o favoritos, la cuenta no cumple la precondición; con otra
+          // pestaña (p. ej. Imperdibles) o vacío, es lo que el caso valida.
+          const pestanas = (await modal.nombresPestanas()).filter((n) => !/imperdibles/i.test(n));
+          await carro.capturarEvidencia(cp, 3, `se abrió el modal (${(await modal.nombresPestanas()).join(', ') || 'sin pestañas'})`);
+          if (pestanas.length) throw new Error(`PRECONDICION_NO_DISPONIBLE: la cuenta sin sugerencias tiene ${pestanas.join(' y ')} en el modal`);
+        }
+        await expect(modal.root, 'el modal "¡Que no se te olviden!" no se presenta').toBeHidden();
+        await expect(page, 'continúa a Mis Envíos').toHaveURL(/\/checkout\/entrega/, { timeout: 30000 });
+        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+        await expect(modal.root, 'tampoco aparece después').toBeHidden();
+        await carro.capturarEvidencia(cp, 3, 'Mis Envíos, sin el modal de sugeridos');
+        await carro.capturarEvidencia(cp);
+      });
+
+      test(`TC-B2C41-${L}-007 · Lo que más compro muestra como máximo 24 productos [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+        const cp = `TC-B2C41-${L}-007`;
+        await iniciarSesion(page, testData, 'COMPRADOR_USUALS_MAS_24_USER');
+        // Precondición: más de 24 My Usuals en la cuenta ("N productos" en Mis productos frecuentes).
+        await page.goto('/account/my-usuals');
+        const total = page.getByText(/^\s*\d+\s+productos?\s*$/i).first();
+        await total.waitFor({ state: 'visible', timeout: 45000 }).catch(() => {});
+        const enCuenta = Number(((await total.textContent().catch(() => '')) ?? '').match(/\d+/)?.[0] ?? 0);
+        if (enCuenta <= 24) throw new Error(`PRECONDICION_NO_DISPONIBLE: la cuenta tiene ${enCuenta} My Usuals (se necesitan más de 24)`);
+        await page.screenshot({ path: `test-results/evidence/${cp}-p00-my-usuals-de-la-cuenta.png` });
+        test.info().annotations.push({ type: 'My Usuals de la cuenta', description: String(enCuenta) });
+
+        const { carro, modal } = await hastaElModal(page, testData, cp, 'COMPRADOR_USUALS_MAS_24_USER');
+        await modal.abrirPestana(modal.loQueMasCompro);
+        await expect(modal.loQueMasCompro, '"Lo que más compro" resaltada').toHaveAttribute('aria-selected', 'true');
+        await carro.capturarEvidencia(cp, 4, 'pestaña "Lo que más compro"', { elemento: modal.root });
+        await modal.cuerpo.evaluate((el) => (el.scrollTop = el.scrollHeight));
+        await page.waitForTimeout(1500);
+        const n = (await modal.nombres()).length;
+        test.info().annotations.push({ type: 'productos en la pestaña', description: `${n} (cuenta: ${enCuenta})` });
+        await carro.capturarEvidencia(cp, 5, `final de la grilla: ${n} productos`, { elemento: modal.root });
+        expect(n, `"Lo que más compro" muestra 24 productos (la cuenta tiene ${enCuenta})`).toBe(24);
+        await carro.capturarEvidencia(cp);
+      });
+
+      // Las requests del service worker de la PWA no pasan por page.route (WebKit/Mobile): se bloquea el SW.
+      test.describe('Request de agregar bloqueada', () => {
+        test.use({ serviceWorkers: 'block' });
+        test(`TC-B2C41-${L}-011 · Un error al agregar un sugerido muestra CRT-024 y el modal sigue abierto [Logueado] (${sufijo})`, { tag: '@otp' }, async ({ page, testData }) => {
+          const cp = `TC-B2C41-${L}-011`;
+          const { carro, modal } = await hastaElModal(page, testData, cp, 'COMPRADOR_USUALS_FAVORITOS_USER');
+          const antes = (await carro.totalUnidades.textContent())?.trim();
+          // Bloqueo de la request de agregar (lo que en el TC es "Network request blocking" de DevTools).
+          const endpoint = globARegex(token(testData, 'ADD_TO_CART_API_ENDPOINT')!);
+          let bloqueadas = 0;
+          await page.route(endpoint, (route) => {
+            if (route.request().method() === 'POST') { bloqueadas++; return route.abort('blockedbyclient'); }
+            return route.continue();
+          });
+          await carro.capturarEvidencia(cp, 4, 'modal abierto (request de agregar bloqueada)', { elemento: modal.root });
+          const vistas: string[] = [];
+          page.on('request', (r) => { if (/basket/i.test(r.url()) && r.method() !== 'GET') vistas.push(`${r.method()} ${r.url().split('?')[0]}`); });
+          const agregar = modal.botonesAgregar.first();
+          await agregar.scrollIntoViewIfNeeded();
+          await agregar.click();
+          await page.waitForTimeout(3000);
+          test.info().annotations.push({ type: 'requests del carro al agregar', description: vistas.join(' | ') || '(ninguna)' });
+          if (!bloqueadas) throw new Error(`El bloqueo no interceptó el agregar (patrón ${endpoint}); requests vistas: ${vistas.join(' | ') || 'ninguna'}`);
+          // El TC escribe el código entre paréntesis; el sitio lo muestra entre corchetes ("[CRT-024]").
+          const toastError = page.getByText(/no pudimos agregar el producto al carro\.?\s*int[ée]ntalo nuevamente\.?\s*[[(]?CRT-024[\])]?/i).first();
+          await expect(toastError, 'toast CRT-024').toBeVisible({ timeout: 20000 });
+          await carro.capturarEvidencia(cp, 6, 'toast de error CRT-024');
+          expect(bloqueadas, 'se bloqueó la request de agregar').toBeGreaterThan(0);
+          await expect(modal.root, 'el modal permanece abierto').toBeVisible();
+          await expect(modal.continuar, '"Continuar" sigue disponible').toBeEnabled();
+          await page.waitForTimeout(6000);
+          await expect(toastError, 'el toast persiste hasta la X (sigue a los 6 s)').toBeVisible();
+          await page.unroute(endpoint);
+          await carro.goto();
+          await expect(carro.totalUnidades, 'el carrito no se modifica').toHaveText(antes!, { timeout: 30000 });
+          await carro.capturarEvidencia(cp);
+        });
       });
 
       if (L === 'M') {
