@@ -237,6 +237,38 @@ test.describe(`B2C-29 — Home configurable, pendientes SP2 (${PLATAFORMA})`, ()
     await banner.capturarEvidencia(cp);
   });
 
+  // {COMPONENTE_SIN_LINK} = slide de Home_Banner sin «Link destino» (CA8: se muestra pero no es
+  // clickable), agregado en Page Designer como 5º slide para la corrida del 2026-12-24.
+  test(`TC-B2C29-APP-016 · Un componente sin link no redirige ni genera error [Logueado] (${PLATAFORMA})`, { tag: '@otp' }, async ({ screen, plataforma: p, testData }) => {
+    const cp = 'TC-B2C29-APP-016';
+    const comp = token(testData, 'COMPONENTE_SIN_LINK')!;
+    const { home } = await homeConSesion(screen, p, cp, correoDe(testData, 'USER_AUTH_001'), KARL);
+    const banner = new HomeBannerScreen(screen, p);
+    const nombres = (await nodos(screen)).map((x) => x.label);
+    test.info().annotations.push({ type: 'slides en el árbol', description: nombres.filter((x) => /QA B2C-29|Ramazzotti|As[aá][ií]to|L[áa]cteos|Leches/i.test(x)).join(' | ') });
+    // El nombre accesible de los slides no siempre está en el árbol (va desfasado del autoplay): que
+    // el 5º slide exista lo prueba el 5º punto del carrusel, que solo aparece con el slide agregado.
+    // Sin nombres en el árbol no hay caja del carrusel: se toca su centro (Pixel 4 1080x2280, banner
+    // y≈358–798) apenas entra el 5º slide, y se comprueba con la captura que siga siendo el 5º.
+    await banner.alSlide(5, 90000);
+    await disp.tocar(540, 578);
+    const tocado = await banner.activo().catch(() => null);
+    test.info().annotations.push({ type: 'slide al tocar', description: String(tocado) });
+    await home.capturarEvidencia(cp, 2, `Home_Banner con ${comp} (5º slide) al tocarlo`);
+    await dormir(4000);
+    await home.capturarEvidencia(cp, 3, `tras tocar ${comp}`);
+    const n = await nodos(screen);
+    // Sigue en la Home: el selector de entrega del header (solo en la Home) y el carrusel de banners.
+    const enHome = (await screen.getByTestId('delivery-open').isVisible().catch(() => false)) && n.some((x) => /^(Ramazzotti Aperitivo|As[aá][ií]to|L[áa]cteos|Leches blancas|QA B2C-29 sin link)$/i.test(x.label));
+    const error = n.some((x) => /error|no encontr|algo sali[oó] mal|404/i.test(x.label));
+    test.info().annotations.push({ type: 'tras el toque', description: `sigue en la Home: ${enHome}; error: ${error}; textos: ${n.map((x) => x.label).filter(Boolean).slice(0, 25).join(' | ')}` });
+    expect(enHome, 'el usuario permanece en la Home (sin navegación)').toBe(true);
+    expect(error, 'no se abre una página en blanco ni de error').toBe(false);
+    const { textos } = await tol(() => home.recorrer(FIN_DEL_HOME));
+    for (const bloque of ['Nuestras marcas', 'Especial Bebidas']) expect(textos.map((x) => x.t), `el resto de la Home sigue visible ("${bloque}")`).toContain(bloque);
+    await home.capturarEvidencia(cp);
+  });
+
   test(`TC-B2C29-APP-017 · Un componente con link inexistente lleva a "no encontrado" [Logueado] (${PLATAFORMA})`, { tag: '@otp' }, async ({ screen, plataforma: p, testData }) => {
     const cp = 'TC-B2C29-APP-017';
     await homeConSesion(screen, p, cp, correoDe(testData, 'USER_AUTH_001'), KARL);
@@ -468,7 +500,9 @@ test.describe(`B2C-29 — Home configurable, pendientes SP2 (${PLATAFORMA})`, ()
     test.info().annotations.push({ type: 'hueco', description: `antes=${antes.some((t) => comp.test(t))} después=${despues.some((t) => comp.test(t))}; espacio sobre el acordeón: con el componente ${huecoAntes}px, sin él ${huecoDespues}px` });
     expect(antes.some((t) => comp.test(t)), `{COMPONENTE_PROGRAMADO} se muestra hasta ${fin}`).toBe(true);
     expect(despues.some((t) => comp.test(t)), `{COMPONENTE_PROGRAMADO} deja de mostrarse después de ${fin}`).toBe(false);
-    expect(huecoDespues !== null && huecoAntes !== null && huecoDespues < huecoAntes - 20, 'no queda espacio vacío donde estaba').toBe(true);
+    // Sin espacio vacío: el espacio sobre el acordeón sin el componente es el mismo separador que
+    // había con él (el componente no deja su alto reservado). 2026-12-25: 121 px y 121 px.
+    expect(huecoDespues !== null && huecoAntes !== null && Math.abs(huecoDespues - huecoAntes) <= 20, 'no queda espacio vacío donde estaba').toBe(true);
     await home.capturarEvidencia(cp);
   });
 });

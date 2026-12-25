@@ -34,7 +34,11 @@
     "PULL TO REFRESH: el Home no tiene; sin indicador y sin recargar (B2C-1659). La app sólo toma cambios de PD al reiniciarse (B2C-1500).",
     "RED LENTA (adb emu network delay 800:800 + speed edge): splash, loader de pantalla completa ~15-40 s y luego header + cuerpo en blanco; skeleton sólo a veces (B2C-1660).",
     "Cuenta +segundo se llama 'Girolamomaximilian'; +comprador = Karl Paul Fin (~31 Mis Usuales); +noaddress = QA Tester. membresia_diamante es estático con 3 cuentas no QA: asignar miembros exige 'Save' en la página del grupo.",
-    "La sesión de BM expira cada ~20 min y vuelve a pedir Salesforce Authenticator: agrupar los cambios de BM."
+    "La sesión de BM expira cada ~20 min y vuelve a pedir Salesforce Authenticator: agrupar los cambios de BM.",
+    "CORRIDA 2026-12-25 (B2C-29 APP 006/007/016 Aprobado): componente programado de prueba = Featured Block (smu.featuredBlock) 'QA B2C-29 programado' con Custom Targeting Display From/To; la app SI lo renderiza (a diferencia de Text Block, B2C-1661). Ubicarlo ARRIBA del acordeón 'TÉRMINOS Y CONDICIONES' (después de Featured Block (OT)): textosDelHome/recorrer corta en ese título y no ve lo que está debajo.",
+    "Display From/To de PD se escribe directo en el textbox ('12/25/2026 02:14 am') + Tab y Apply; se interpreta en hora de Chile (America/Santiago). El reloj de Windows de esta máquina está en UTC-5: calcular horas con node toLocaleString timeZone America/Santiago, no con date.",
+    "Featured Block exige Link destino (link builder: botón Create > pestaña External > Create Link; desde Git Bash, MSYS convierte '/membresia' en ruta de Windows: hacerlo por run-code). Banner Item de Home_Banner admite Link vacío (CA8) y la app lo muestra como 5º punto del carrusel; el nombre accesible de los slides no siempre está en el árbol.",
+    "Invalidar el page cache en el borde de la vigencia (inicio y fin) y mantener viva la sesión de BM (vence ~20-25 min sin actividad; reloguear pide Authenticator)."
   ],
   "history": [],
   "page_objects": {

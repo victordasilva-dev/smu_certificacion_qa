@@ -1001,13 +1001,15 @@ const CASOS: { n: string; nombre: string; logueado?: boolean; sinServiceWorker?:
       await expect(r.pin.actual, 'se cierra la confirmación con PIN').toBeHidden({ timeout: 60000 });
       const header = await new PaginaHabilitada(page).header.esperarDireccionEnStoreLocator(45000).catch(() => '');
       nota('Store Locator', header);
-      expect(header, 'Store Locator con la calle de la dirección nueva').toMatch(/artigas/i);
+      // La calle de {DIRECCION_MISMA_TIENDA_2} sin el número (el Store Locator puede abreviarla).
+      const calle2 = new RegExp(escapar(misma2.split(',')[0].replace(/\s*\d+\s*$/, '').replace(/^(avenida|av\.?)\s+/i, '')), 'i');
+      expect(header, 'Store Locator con la calle de la dirección nueva').toMatch(calle2);
       await new PaginaHabilitada(page).header.storeLocator.click();
       const activa = ((await new MetodoEntregaModal(page).esperarAbierto().then((m) => m.direccionActiva.innerText())) ?? '').replace(/\s+/g, ' ');
       nota('Dirección activa en el modal', activa);
       await capturar(page, cp, 8, 'dirección activa en el Store Locator');
-      expect(activa, 'la dirección activa es de la calle de {DIRECCION_MISMA_TIENDA_2}').toMatch(/artigas/i);
-      nota('Limitación', 'El Store Locator y el modal muestran solo «General José Artigas», sin número, para {DIRECCION_MISMA_TIENDA} y {DIRECCION_MISMA_TIENDA_2}: el número no se distingue desde la interfaz.');
+      expect(activa, 'la dirección activa es de la calle de {DIRECCION_MISMA_TIENDA_2}').toMatch(calle2);
+      nota('Limitación', 'Se verifica la calle de {DIRECCION_MISMA_TIENDA_2}; con dos direcciones de la misma calle el número no se distingue desde la interfaz.');
       await page.keyboard.press('Escape');
       await expect(pdp.header.miniCarrito, 'el carro conserva el SKU x 1').toHaveAttribute('aria-label', /\b1\b/, { timeout: 20000 });
     },

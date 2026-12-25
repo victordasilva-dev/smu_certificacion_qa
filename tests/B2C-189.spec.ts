@@ -225,7 +225,8 @@ function janis(testData: LoadedTestData): (url: URL) => boolean {
   const rutas = token(testData, 'JANIS_API_ENDPOINT')!
     .split(';')
     .map((s) => s.trim().replace(/^[A-Z]+\s+/, '').split('?')[0])
-    .filter(Boolean);
+    // Mis Envíos consulta Janis por /schedule y /window; /apply y /revalidate (también en el token) son del header (B2C-144).
+    .filter((s) => /\/(schedule|window)$/.test(s));
   if (!rutas.length) throw new Error('PRECONDICION_NO_DISPONIBLE: {JANIS_API_ENDPOINT} sin rutas');
   return (url: URL) => rutas.includes(url.pathname);
 }

@@ -116,8 +116,9 @@
     "2026-12-17: el carro de {USER_AUTH_001} trae a veces 'Salchicha tradicional San Jorge 20 un 1 Kg' (restock de B2C-46) y abre el drawer «Están de vuelta» que deja el footer aria-hidden: cerrar con sf-restock-confirm y vaciar si hay productos ajenos al caso.",
     "2026-12-17 data: {DIRECCION_MISMA_TIENDA} 'Gral. José Artigas 3250, Ñuñoa' (Google: 'General José Artigas 3250, Santiago') deja 674797 Quix en «Se agotaron» -> no es la misma tienda que Calle Uno 23. {DIRECCION_SIN_SLA} Maipú 1072 SÍ tiene ventanas en DEV. Con retiro Unimarc Las Condes, 674797 se agrega desde la PDP pero el carro lo quita al cargar.",
     "2026-12-17 (B2C-148 003/006): ME-035 también con abort (bloqueo de DevTools) de POST /window, en despacho y en retiro, Desktop y Mobile; el texto dice 'fecha de entrega' también en retiro. Persiste >10 s y se cierra con la X (.chakra-toast 'Cerrar el aviso'). En Mobile el toast sale arriba.",
-    "2026-12-17: el buscador de tiendas del modal de retiro lista 'Las Condes' (sin 'Unimarc'); la tarjeta de Mis Envíos también. Comparar sin la marca."
+    "2026-12-17: el buscador de tiendas del modal de retiro lista 'Las Condes' (sin 'Unimarc'); la tarjeta de Mis Envíos también. Comparar sin la marca.",
+    "2026-12-24 (B2C-149): DEV ya tiene Envío Express en Las Condes/Providencia (lat -33.405..-33.43, lon -70.555..-70.585; tienda sc469, 'Transportista Despacho Express', /apply shippingType expressDelivery, 1-4 h, $4.990). Con Avenida Cristóbal Colón 4300 (= {DIRECCION_EXPRESS_Y_PROG_CON_COSTO} desde hoy) Mis Envíos muestra 'Envío Express 1-4 h ⚡ $4.990' primero y autoseleccionado, después las ventanas normales $2.990; Despacho = precio Express y Subtotal = carro + Express. No existen Express gratis ni Normal gratis: B2C-149 002/003/004/006/007 siguen Bloqueado Data. Con sesión, al iniciar sesión desde un invitado con otra dirección el sitio pide el OTP de entrega al agregar al carro y aplica esa dirección a la cuenta."
   ],
   "history": [],
-  "last_updated": "2026-12-16"
+  "last_updated": "2026-12-24"
 }

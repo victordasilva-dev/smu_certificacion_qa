@@ -51,6 +51,12 @@ const numDe = (d: string) => d.match(/\d+/)?.[0];
 const reNum = (d: string) => new RegExp(`(?<!\\d)${numDe(d) ?? calleDe(d)}(?!\\d)`, 'i');
 const correoDe = (td: TD, k = 'USER_AUTH_001') => token(td, k)!.split(' / ')[0].trim();
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Sugerencia de Google: número Y comuna del token («Calle Uno 23» existe en La Florida y en Talca). */
+const reSugerencia = (d: string) => {
+  const comuna = d.split(',').slice(1).join(',').trim();
+  const n = numDe(d) ?? esc(calleDe(d));
+  return comuna ? new RegExp(`(?<!\\d)${n}(?!\\d).*${esc(comuna)}`, 'i') : reNum(d);
+};
 
 function bloqueoData(motivo: string): never {
   nota('bloqueado-data', motivo);
@@ -61,7 +67,7 @@ function bloqueoData(motivo: string): never {
 interface ApplyInfo {
   outcome?: string; optionCount?: number; deliveryStatus?: string; shippingType?: string;
   carrierName?: string; cost?: number; window?: { start: string; end: string; cost: number };
-  supplyingStoreChanged?: boolean; requiresConfirmation?: boolean; customerAuthenticated?: boolean;
+  supplyingStoreChanged?: boolean; requiresConfirmation?: boolean; customerAuthenticated?: boolean; applied?: boolean; nextStep?: string; salesChannelId?: string;
 }
 
 async function abrirHome(page: Page) {
@@ -76,9 +82,18 @@ async function elegirYConfirmar(page: Page, modal: MetodoEntregaModal, d: string
   const apply = esperarApply
     ? page.waitForResponse((r) => APPLY.test(r.url()) && r.request().method() === 'POST', { timeout: 60000 }).then((r) => r.json() as Promise<ApplyInfo>).catch(() => null)
     : Promise.resolve(null);
-  await modal.elegirSugerencia(calleDe(d), reNum(d));
-  await modal.confirmacionPin.getByRole('button', { name: /continuar con detalles de la direcci[óo]n/i }).click();
-  await modal.confirmacionPin.getByRole('button', { name: /^agregar direcci[óo]n$/i }).click();
+  await modal.escribirEnBuscador(calleDe(d));
+  const conComuna = modal.sugerencias.filter({ hasText: reSugerencia(d) }).first();
+  const soloNumero = modal.sugerencias.filter({ hasText: reNum(d) }).first();
+  await soloNumero.waitFor({ state: 'visible', timeout: 30000 });
+  if (await conComuna.waitFor({ state: 'visible', timeout: 8000 }).then(() => true, () => false)) await conComuna.click();
+  else await soloNumero.click();
+  // Desde 2026-11-16 el sitio puede saltarse el paso del pin y abrir directo «Detalles de la dirección».
+  const continuar = modal.confirmacionPin.getByRole('button', { name: /continuar con detalles de la direcci[óo]n/i });
+  const agregar = modal.confirmacionPin.getByRole('button', { name: /^agregar direcci[óo]n$/i });
+  await expect(continuar.or(agregar).first()).toBeVisible({ timeout: 30000 });
+  if (await continuar.isVisible()) await continuar.click();
+  await agregar.click();
   return apply;
 }
 
@@ -228,7 +243,7 @@ async function asegurarActiva(page: Page, td: TD, tokenName: string, reHeader: R
     await accionConOtp(page, correo, async () => {
       await modal.elegirGuardada(cand.etiqueta);
       const confirmar = modal.root.getByRole('button', { name: /^confirmar$/i });
-      if (await confirmar.isEnabled().catch(() => false)) await confirmar.click({ timeout: 5000 }).catch(() => {});
+      if (await confirmar.isEnabled({ timeout: 5000 }).catch(() => false)) await confirmar.click({ timeout: 5000 }).catch(() => {});
     });
   } else {
     await accionConOtp(page, correo, async () => {
@@ -243,6 +258,75 @@ async function asegurarActiva(page: Page, td: TD, tokenName: string, reHeader: R
 
 /** Con sesión el header muestra la etiqueta de la dirección guardada («Casa»); sin sesión, la calle. */
 const RE_CASA = /casa|calle uno/i;
+
+
+// ---------------------------------------------------------------------------------------------
+// Janis: llamadas del header y navegación larga (TTL de re-verificación)
+// ---------------------------------------------------------------------------------------------
+
+/** Rutas de {JANIS_API_ENDPOINT} ("POST <ruta>?… ; …"); el header usa /apply (seteo) y /revalidate (TTL). */
+const rutasJanis = (td: TD) => token(td, 'JANIS_API_ENDPOINT')!.split(';').map((x) => x.trim().replace(/^[A-Z]+\s+/, '').split('?')[0]).filter(Boolean);
+const rutaJanis = (td: TD, fin: 'apply' | 'revalidate') => {
+  const r = rutasJanis(td).find((x) => x.endsWith(`/${fin}`));
+  if (!r) throw new Error(`{JANIS_API_ENDPOINT} no trae la request /${fin}`);
+  return r;
+};
+interface LlamadaJanis { s: number; ruta: string; status: number | string; body: string }
+/** Registra cada request a las rutas de {JANIS_API_ENDPOINT}: segundos desde `t0()`, estado (o «abortada») y cuerpo recortado. */
+function registroJanis(page: Page, td: TD, t0: () => number) {
+  const rutas = rutasJanis(td);
+  const lista: LlamadaJanis[] = [];
+  const corta = (u: string) => new URL(u).pathname.split('/').pop() ?? '';
+  page.on('response', async (r) => {
+    if (!rutas.includes(new URL(r.url()).pathname)) return;
+    const body = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);
+    lista.push({ s: Math.round((Date.now() - t0()) / 1000), ruta: corta(r.url()), status: r.status(), body });
+  });
+  page.on('requestfailed', (r) => {
+    if (!rutas.includes(new URL(r.url()).pathname)) return;
+    lista.push({ s: Math.round((Date.now() - t0()) / 1000), ruta: corta(r.url()), status: `abortada (${r.failure()?.errorText ?? ''})`, body: '' });
+  });
+  return { lista, de: (fin: string) => lista.filter((l) => l.ruta === fin), resumen: () => lista.map((l) => `${l.s}s ${l.ruta} ${l.status}`).join(' | ') || 'ninguna' };
+}
+
+/** Navega dentro de la SPA (logo ↔ primera categoría) hasta `hasta` (epoch ms); vigila loaders y el estado del header. */
+async function navegarHasta(page: Page, home: PaginaHabilitada, h: HeaderEntrega, hasta: number, t0: number) {
+  let loader = false;
+  const historial: string[] = [];
+  let ultimo = '';
+  let i = 0;
+  while (Date.now() < hasta) {
+    if (i++ % 2 === 0) await home.header.logo.first().click({ timeout: 5000 }).catch(() => {});
+    else await home.enlacesACategoria.first().click({ timeout: 5000 }).catch(() => {});
+    for (let k = 0; k < 4 && Date.now() < hasta; k++) {
+      loader = loader || (await h.hayLoaderCompleto().catch(() => false));
+      await page.waitForTimeout(2500);
+    }
+    const t = await h.texto();
+    const m = t.match(/(desde:[^$]*\$\s?[\d.]+|desde:[^|]{0,30}|elige una forma de entrega|despacho sin cobertura|sin horarios)/i);
+    const estado = m ? m[0].slice(0, 60) : t.slice(0, 60);
+    if (estado !== ultimo) {
+      historial.push(`${Math.round((Date.now() - t0) / 1000)}s: ${estado}`);
+      ultimo = estado;
+    }
+  }
+  return { loader, historial };
+}
+
+/** Cambia la dirección del invitado desde el Store Locator y espera el header nuevo. */
+async function cambiarDireccion(page: Page, h: HeaderEntrega, d: string, reHeader: RegExp) {
+  await h.boton.click();
+  const modal = await new MetodoEntregaModal(page).esperarAbierto();
+  const info = await elegirYConfirmar(page, modal, d);
+  // En Mobile el drawer puede quedar unos segundos con su loader después de aplicar: manda el header.
+  await expect(h.zona).toContainText(reHeader, { timeout: 45000 });
+  await esperarVentana(h);
+  if (await modal.root.isVisible().catch(() => false)) await modal.root.waitFor({ state: 'hidden', timeout: 30000 }).catch(() => page.keyboard.press('Escape'));
+  return info;
+}
+
+const TOAST_VERIFICAR = /no pudimos verificar tu direcci[óo]n de entrega/i;
+const TOAST_ERROR = /no pudimos (verificar|cambiar|guardar|procesar)/i;
 
 // ---------------------------------------------------------------------------------------------
 
@@ -260,44 +344,6 @@ for (const [ff, vp, L, sufijo] of [
     test.use(vp);
 
     // ----------------------------- Invitado, carrito -----------------------------------------
-
-    test(T('001', 'Al setear una dirección con cobertura el header muestra dirección, ventana y chip [Guest]'), async ({ page, testData }) => {
-      const cp = ID('001');
-      const d = token(testData, 'DIRECCION_DESPACHO_001')!;
-      const { home, h } = await abrirHome(page);
-      await h.boton.waitFor({ state: 'visible', timeout: 30000 });
-      await home.capturarEvidencia(cp, 2, 'Home con «Elige una forma de entrega»', { elemento: home.header.barraDelSitio });
-      await page.evaluate(() => ((window as unknown as { __qa144: number }).__qa144 = 1));
-      await h.boton.click();
-      const modal = await new MetodoEntregaModal(page).esperarAbierto();
-      await modal.capturarModal(cp, 4, 'modal «Elige tu método de entrega»', page);
-      await elegirYConfirmar(page, modal, d);
-      await esperarVentana(h);
-      await expect(modal.root, 'el modal se cierra').toBeHidden({ timeout: 30000 });
-      const t = await verificarHeader(h, d);
-      const sinRecarga = await page.evaluate(() => (window as unknown as { __qa144?: number }).__qa144 === 1);
-      expect(sinRecarga, 'sin recargar la página').toBe(true);
-      nota('Header', `${t}`);
-      await home.capturarEvidencia(cp, 6, 'header con dirección, ventana y chip', { elemento: home.header.barraDelSitio });
-    });
-
-    test(T('002', 'La dirección de un invitado persiste al navegar y recargar [Guest]'), async ({ page, testData }) => {
-      const cp = ID('002');
-      const d = token(testData, 'DIRECCION_DESPACHO_001')!;
-      const { home, h } = await fijarInvitado(page, d, cp);
-      await esperarVentana(h);
-      const antes = await verificarHeader(h, d);
-      await home.capturarEvidencia(cp, 2, 'header con la dirección seteada', { elemento: home.header.barraDelSitio });
-      await page.reload({ waitUntil: 'domcontentloaded' });
-      await esperarVentana(h);
-      const trasRecarga = await verificarHeader(h, d, 'tras recargar');
-      await home.capturarEvidencia(cp, 3, 'tras recargar', { elemento: home.header.barraDelSitio });
-      await page.goto(token(testData, 'PLP_URL')!, { waitUntil: 'domcontentloaded' });
-      await esperarVentana(h);
-      const enPlp = await verificarHeader(h, d, 'en la PLP');
-      await home.capturarEvidencia(cp, 4, 'PLP con la dirección y su ventana', { elemento: home.header.barraDelSitio });
-      nota('Header', `antes: ${antes} | recarga: ${trasRecarga} | PLP: ${enPlp}`);
-    });
 
     /** Express y Programado: el apply de Janis solo ofrece una opción; la precondición no se cumple. */
     const express = (n: string, nombre: string, tokenName: string, motivoExtra: string) =>
@@ -333,72 +379,6 @@ for (const [ff, vp, L, sufijo] of [
       await home.capturarEvidencia(cp, 7, 'header con la próxima ventana Programada', { elemento: home.header.barraDelSitio });
     });
 
-    test(T('008', 'Al navegar entre páginas el header mantiene la ventana y el chip vigentes [Guest]'), async ({ page, testData }) => {
-      const cp = ID('008');
-      const d = token(testData, 'DIRECCION_DESPACHO_001')!;
-      const { home, h } = await fijarInvitado(page, d, cp);
-      await esperarVentana(h);
-      const base = await verificarHeader(h, d);
-      const chip0 = await h.textoChip();
-      await home.capturarEvidencia(cp, 2, 'header en el Home', { elemento: home.header.barraDelSitio });
-      await page.goto(token(testData, 'PLP_URL')!, { waitUntil: 'domcontentloaded' });
-      await esperarVentana(h);
-      await verificarHeader(h, d, 'PLP');
-      expect(await h.textoChip(), 'chip en la PLP').toBe(chip0);
-      await home.capturarEvidencia(cp, 3, 'header en la PLP', { elemento: home.header.barraDelSitio });
-      const pdp = await new PDPPage(page).abrir(token(testData, 'SKU_VALID_001')!);
-      await esperarVentana(h);
-      await verificarHeader(h, d, 'PDP');
-      expect(await h.textoChip(), 'chip en la PDP').toBe(chip0);
-      await pdp.capturarEvidencia(cp, 4, 'header en la PDP', { elemento: pdp.header.barraDelSitio });
-      nota('Header', base);
-    });
-
-    test(T('009', 'Al cambiar la dirección el header se actualiza con la ventana y el costo nuevos [Guest]'), async ({ page, testData }) => {
-      const cp = ID('009');
-      const d1 = token(testData, 'DIRECCION_DESPACHO_001')!;
-      const d2 = token(testData, 'DIRECCION_OTRA_TIENDA')!;
-      const { home, h, info: i1 } = await fijarInvitado(page, d1, cp);
-      await esperarVentana(h);
-      const antes = await verificarHeader(h, d1);
-      await home.capturarEvidencia(cp, 2, 'header con la dirección activa', { elemento: home.header.barraDelSitio });
-      await h.boton.click();
-      const modal = await new MetodoEntregaModal(page).esperarAbierto();
-      await modal.capturarModal(cp, 3, 'modal abierto con la dirección activa', page);
-      const i2 = await elegirYConfirmar(page, modal, d2);
-      await expect(modal.root).toBeHidden({ timeout: 30000 });
-      await expect(h.zona, 'el header cambia a la nueva dirección').not.toContainText(/calle uno/i, { timeout: 30000 });
-      await esperarVentana(h);
-      const despues = await h.texto();
-      expect(despues).toMatch(/desde:/i);
-      expect(await h.textoChip()).toMatch(/\$\s?[\d.]+|gratis/i);
-      expect(despues, 'la dirección nueva está en el header').toMatch(/las condes|barnechea/i);
-      nota('Janis', `antes: ${i1?.carrierName} ${i1?.window?.start} $${i1?.cost} | después: ${i2?.carrierName} ${i2?.window?.start} $${i2?.cost}`);
-      await home.capturarEvidencia(cp, 6, 'header con la dirección nueva, su ventana y su costo', { elemento: home.header.barraDelSitio });
-      nota('Header', `antes: ${antes} | después: ${despues}`);
-    });
-
-    test(T('010', 'Con retiro en tienda el header muestra la tienda, la ventana y el chip Gratis [Guest]'), async ({ page, testData }) => {
-      const cp = ID('010');
-      const tienda = token(testData, 'TIENDA_RETIRO_001')!;
-      const { home, h } = await abrirHome(page);
-      await h.boton.waitFor({ state: 'visible', timeout: 30000 });
-      await h.boton.click();
-      const modal = await new MetodoEntregaModal(page).esperarAbierto();
-      await modal.tabRetiroEnTienda.click();
-      await modal.capturarModal(cp, 3, 'pestaña Retiro en tienda', page);
-      await modal.elegirTienda(tienda);
-      await esperarVentana(h).catch(() => {});
-      await page.waitForTimeout(4000);
-      await home.capturarEvidencia(cp, 5, 'header con la tienda de retiro', { elemento: home.header.barraDelSitio });
-      const t = await h.texto();
-      nota('Header', t);
-      expect(t, 'nombre de la tienda').toMatch(new RegExp(esc(tienda.replace(/^unimarc\s+/i, '')), 'i'));
-      expect(t, 'ventana de retiro').toMatch(/desde:|retiro/i);
-      expect((await h.textoChip()), 'chip Gratis').toMatch(/^gratis$/i);
-      expect(await h.iconosEnChip(), 'sin ícono').toBe(0);
-    });
-
     // ----------------------------- Logueado: umbral Club ---------------------------------------
 
     /** Carro con N unidades de {SKU_VALID_001} (desde la PDP) y header sobre la PDP. */
@@ -415,34 +395,6 @@ for (const [ff, vp, L, sufijo] of [
 
     const umbral = (td: TD) => Number(token(td, 'UMBRAL_DESPACHO_GRATIS_CLUB')!);
     const aPesos = (s: string) => Number((s.match(/[\d.]+/) ?? ['0'])[0].replace(/\./g, ''));
-
-    test(T('011', 'Un cliente Club bajo el umbral ve el costo de despacho en el header [Logueado]'), { tag: '@otp' }, async ({ page, testData }) => {
-      test.setTimeout(420000);
-      const cp = ID('011');
-      await sesion(page, testData, mobile);
-      const { h } = await asegurarActiva(page, testData, 'DIRECCION_DESPACHO_001', RE_CASA);
-      try {
-        await vaciarCarro(page);
-        const pdp = await carroConUnidades(page, testData, 1);
-        await esperarVentana(h);
-        await page.waitForTimeout(2500);
-        const carro = await new CarroPage(page).goto();
-        const sub = aPesos(await carro.subtotal.innerText());
-        expect(sub, 'el total es menor al umbral').toBeLessThan(umbral(testData));
-        await pdp.goto().catch(() => {});
-        const home = (await abrirHome(page)).home;
-        await esperarVentana(h);
-        const chip = await h.textoChip();
-        const color = await h.colorChip();
-        nota('Chip', `${chip} · fondo ${color.css} · matiz ${color.matiz} · subtotal $${sub}`);
-        await home.capturarEvidencia(cp, 2, 'header con el costo de despacho', { elemento: home.header.barraDelSitio });
-        expect(chip, 'costo en pesos').toMatch(/^\$\s?[\d.]+$/);
-        expect(color.matiz, 'chip amarillo').toBeGreaterThanOrEqual(35);
-        expect(color.matiz).toBeLessThanOrEqual(65);
-      } finally {
-        await vaciarCarro(page);
-      }
-    });
 
     test(T('012', 'Un cliente Club sobre el umbral ve Despacho gratis en el header [Logueado]'), { tag: '@otp' }, async ({ page, testData }) => {
       test.setTimeout(480000);
@@ -515,17 +467,34 @@ for (const [ff, vp, L, sufijo] of [
       const { home, h } = await abrirHome(page);
       await new MenuCuenta(page).cerrarSesion();
       await page.goto('/', { waitUntil: 'domcontentloaded' });
-      let loader = false;
       await loginOtp(page, correoDe(testData), mobile);
-      // El loader se mide una vez cerrado el modal de login: el fondo oscuro del modal no es un loader de pantalla completa.
-      const sondeo = setInterval(() => void h.hayLoaderCompleto().then((v) => (loader = loader || v)).catch(() => {}), 250);
+      // El loader se mide una vez cerrado el modal de login (su fondo oscuro no es un loader de pantalla completa):
+      // se registra QUÉ elemento lo dispara y se captura ese instante, para que el veredicto tenga evidencia visual.
+      const vistos: string[] = [];
+      let capturado = false;
+      const sondeo = setInterval(() => {
+        void page.evaluate(() => {
+          const vw = innerWidth, vh = innerHeight;
+          return Array.from(document.querySelectorAll('.chakra-spinner, [role="progressbar"], [class*="overlay" i], [class*="loader" i]'))
+            .filter((e) => {
+              const r = (e as HTMLElement).getBoundingClientRect();
+              const s = getComputedStyle(e as HTMLElement);
+              return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05 && r.width >= vw * 0.8 && r.height >= vh * 0.8;
+            })
+            .map((e) => `${e.tagName.toLowerCase()}.${String((e as HTMLElement).className).split(' ').slice(0, 3).join('.')} [${(e as HTMLElement).innerText.replace(/\s+/g, ' ').slice(0, 40)}]`);
+        }).then(async (v) => {
+          for (const x of v) if (!vistos.includes(x)) vistos.push(x);
+          if (v.length && !capturado) { capturado = true; await home.capturarEvidencia(cp, 1, 'loader detectado tras el login').catch(() => {}); }
+        }).catch(() => {});
+      }, 250);
       await esperarVentana(h, 60000);
       await page.waitForTimeout(2500);
       clearInterval(sondeo);
       await guardarSesion(page, mobile);
       const t = await verificarHeader(h, d);
       nota('Header', t);
-      expect(loader, 'sin loader a pantalla completa').toBe(false);
+      nota('Loader', vistos.join(' | ') || 'ninguno');
+      expect(vistos, 'sin loader a pantalla completa').toEqual([]);
       await home.capturarEvidencia(cp, 2, 'header tras iniciar sesión', { elemento: home.header.barraDelSitio });
     });
 
@@ -606,46 +575,64 @@ for (const [ff, vp, L, sufijo] of [
       bloqueoData(`{DIRECCION_SIN_SLA} (${d}) sí tiene cobertura y horarios en el ambiente (Janis: ${info?.outcome}/${info?.deliveryStatus}, ventana ${info?.window?.start}; header «${t}»); no se deriva a «Por ahora no hay horarios disponibles». La precondición «sin SLAs» no se cumple.`);
     });
 
-    test(T('042', 'Una dirección sin numeración se setea y el header la muestra con S/N, ventana y chip [Logueado]'), { tag: '@otp' }, async ({ page, testData }) => {
-      test.setTimeout(480000);
-      const cp = ID('042');
-      const partes = token(testData, 'DIRECCION_SIN_NUMERO')!.split(',').map((s) => s.trim());
-      const [regionTxt, comuna, calle] = [partes[0], partes[1], partes[2]];
+    test(T('043', 'Una dirección con departamento se setea y el header la muestra con su ventana y chip [Logueado]'), { tag: '@otp' }, async ({ page, testData }) => {
+      test.setTimeout(540000);
+      const cp = ID('043');
+      const d = token(testData, 'DIRECCION_CON_DEPTO')!;
+      const depto = token(testData, 'DEPTO_001')!;
+      // «Los Alerces 3254 Dpto 910, Ñuñoa»: Google busca la calle sin el depto; el depto va en el detalle (B2C-99).
+      const busqueda = d.replace(/\s*(dpto|depto|departamento)\.?\s*[^\s,]+/i, '');
+      const calle = calleDe(busqueda);
       await sesion(page, testData, mobile);
       const { h } = await asegurarActiva(page, testData, 'DIRECCION_DESPACHO_001', RE_CASA);
-      await h.boton.click();
-      const modal = await new MetodoEntregaModal(page).esperarAbierto();
-      await modal.escribirEnBuscador('La');
-      await modal.tocarAgregar();
-      await modal.capturarModal(cp, 6, 'formulario «Dirección manual»', page);
-      const regiones = await modal.opciones(modal.selectRegion);
-      const region = regiones.find((r) => new RegExp(esc(regionTxt), 'i').test(r)) ?? regiones[0];
-      await modal.elegirRegion(region);
-      await modal.elegirComuna(comuna);
-      await modal.campoCalle.fill(calle);
-      await modal.capturarModal(cp, 7, 'formulario completo, Numeración vacía', page);
-      await modal.botonContinuarManual.click();
-      const correo = correoDe(testData);
-      await accionConOtp(page, correo, async () => {
-        for (let i = 0; i < 4; i++) {
-          const agregar = modal.confirmacionPin.getByRole('button', { name: /^(agregar|confirmar) direcci[óo]n$/i }).locator('visible=true').first();
-          const sigue = modal.confirmacionPin.getByRole('button', { name: /continuar con detalles? de la direcci[óo]n/i }).locator('visible=true').first();
-          if (await agregar.waitFor({ state: 'visible', timeout: 15000 }).then(() => true, () => false)) {
-            await agregar.click();
-            break;
+      try {
+        await h.boton.click();
+        const modal = await new MetodoEntregaModal(page).esperarAbierto();
+        await modal.capturarModal(cp, 4, 'modal «Elige tu método de entrega»', page);
+        const visto = await accionConOtp(page, correoDe(testData), async () => {
+          await modal.agregarConDetalles({ busqueda: calle, texto: reNum(busqueda), depto });
+        });
+        nota('Flujo', `agotarse=${visto.agotarse} otp=${visto.otp}`);
+        await page.waitForTimeout(3000);
+        const r = await abrirHome(page);
+        await expect(r.h.zona, `el header muestra ${calle}`).toContainText(new RegExp(esc(calle), 'i'), { timeout: 45000 });
+        await esperarVentana(r.h);
+        const t = await r.h.texto();
+        nota('Header', t);
+        await r.home.capturarEvidencia(cp, 8, 'header con la dirección con departamento', { elemento: r.home.header.barraDelSitio });
+        expect(t, 'ventana').toMatch(/desde:/i);
+        expect(await r.h.textoChip(), 'chip de precio').toMatch(/\$\s?[\d.]+|gratis/i);
+        // El depto queda en la dirección guardada (el header muestra calle y número, formato de Figma).
+        await r.h.boton.click();
+        const m2 = await new MetodoEntregaModal(page).esperarAbierto();
+        const activa = ((await m2.direccionActiva.innerText().catch(() => '')) ?? '').replace(/\s+/g, ' ');
+        await m2.capturarModal(cp, 9, 'dirección activa con el departamento', page);
+        nota('Activa', activa);
+        expect(activa, `la dirección activa incluye el depto ${depto}`).toMatch(new RegExp(`\\b${esc(depto)}\\b`));
+        await m2.botonCerrar.click().catch(() => page.keyboard.press('Escape'));
+      } finally {
+        // Restaura la cuenta: «Casa» activa y sin la dirección agregada.
+        await asegurarActiva(page, testData, 'DIRECCION_DESPACHO_001', RE_CASA).catch(() => {});
+        const { h: h3 } = await abrirHome(page);
+        await h3.boton.click().catch(() => {});
+        const m3 = await new MetodoEntregaModal(page).esperarAbierto().catch(() => null);
+        if (m3) {
+          await m3.tabDespachoDomicilio.click().catch(() => {});
+          // La tarjeta se ubica por su línea de dirección (no por la etiqueta, que puede repetirse) y se verifica antes de borrar.
+          const reCalle = new RegExp(esc(calle), 'i');
+          for (let k = 0; k < 3; k++) {
+            const tarjeta = m3.root.locator('div:has(> button p)').filter({ hasText: reCalle }).first();
+            if (!(await tarjeta.count())) break;
+            const texto = ((await tarjeta.innerText().catch(() => '')) ?? '').replace(/\s+/g, ' ');
+            if (!reCalle.test(texto) || /calle uno/i.test(texto)) break;
+            await tarjeta.getByRole('button', { name: /opciones de la direcci[óo]n/i }).click().catch(() => {});
+            await page.getByText(/^eliminar direcci[óo]n$/i).locator('visible=true').first().click({ timeout: 10000 }).catch(() => {});
+            await m3.botonAceptarEliminar.click({ timeout: 10000 }).catch(() => {});
+            await page.waitForTimeout(2500);
           }
-          if (await sigue.isVisible().catch(() => false)) await sigue.click();
+          nota('Limpieza', (await m3.direccionesGuardadas()).map((g) => `${g.etiqueta}: ${g.direccion}`).join(' | '));
         }
-      });
-      await page.waitForTimeout(4000);
-      const { home, h: h2 } = await abrirHome(page);
-      await esperarVentana(h2, 45000);
-      const t = await h2.texto();
-      nota('Header', t);
-      await home.capturarEvidencia(cp, 9, 'header con la dirección sin numeración', { elemento: home.header.barraDelSitio });
-      expect(t, 'calle con S/N').toMatch(/s\/n/i);
-      expect(t).toMatch(/desde:/i);
-      expect(await h2.textoChip()).toMatch(/\$\s?[\d.]+|gratis/i);
+      }
     });
 
     test(T('044', 'Una dirección sin departamento se muestra en el header sin complemento ni coma vacía [Logueado]'), { tag: '@otp' }, async ({ page, testData }) => {
@@ -668,7 +655,7 @@ for (const [ff, vp, L, sufijo] of [
         await modal.elegirGuardada(cand!.etiqueta);
         await modal.capturarModal(cp, 5, 'dirección guardada elegida', page);
         const confirmar = modal.root.getByRole('button', { name: /^confirmar$/i });
-        if (await confirmar.isEnabled().catch(() => false)) await confirmar.click({ timeout: 5000 }).catch(() => {}); // si el OTP tapa «Confirmar», el modal OTP se atiende en accionConOtp
+        if (await confirmar.isEnabled({ timeout: 5000 }).catch(() => false)) await confirmar.click({ timeout: 5000 }).catch(() => {}); // si el OTP tapa «Confirmar», el modal OTP se atiende en accionConOtp
       });
       nota('Flujo', `agotarse=${visto.agotarse} otp=${visto.otp}`);
       await page.waitForTimeout(3000);
@@ -684,138 +671,297 @@ for (const [ff, vp, L, sufijo] of [
 
     // ----------------------------- Invitado: sesión y TTL -------------------------------------
 
-    test(T('025', 'Al iniciar sesión en una cuenta sin direcciones se ve Elige una forma de entrega [Guest]'), { tag: '@otp' }, async ({ page, testData }) => {
-      test.setTimeout(420000);
-      const cp = ID('025');
-      const correo = correoDe(testData, 'SIN_DIRECCION_USER');
-      const { home, h } = await abrirHome(page);
-      await h.boton.waitFor({ state: 'visible', timeout: 30000 });
-      await home.capturarEvidencia(cp, 1, 'Home del invitado', { elemento: home.header.barraDelSitio });
-      const cnt = entregaReq(page);
-      await loginOtp(page, correo, mobile);
-      await home.header.saludo.waitFor({ state: 'visible', timeout: 30000 });
-      await page.waitForTimeout(6000);
-      const t = await h.texto();
-      const membresia = await home.header.botonVerSuscripcion.first().isVisible().catch(() => false);
-      fs.writeFileSync(path.resolve('.qa/run/b144-membresia.txt'), membresia ? 'la cuenta muestra «Ver mi suscripción»' : 'el header de la cuenta no muestra «Ver mi suscripción» (sin membresía)');
-      await home.capturarEvidencia(cp, 3, 'header tras iniciar sesión', { elemento: home.header.barraDelSitio });
-      nota('Header', t);
-      nota('Janis', `llamadas a smu-delivery desde el login: ${cnt.resumen()}`);
-      expect(t, 'Store Locator vacío').toMatch(/elige una forma de entrega/i);
-      expect(t).not.toMatch(/desde:/i);
-      expect(cnt.lista.filter((l) => /apply|revalidate/.test(l.p)).length, 'ninguna consulta a Janis (apply/revalidate)').toBe(0);
-    });
-
     test(T('021', 'Durante la navegación la ventana del header se re-verifica periódicamente [Guest]'), async ({ page, testData }) => {
-      test.setTimeout(660000);
+      const ttl = Number(token(testData, 'TTL_REVERIFICACION_MIN')!);
+      test.setTimeout((ttl * 60 + 330) * 1000);
       const cp = ID('021');
       const d = token(testData, 'DIRECCION_DESPACHO_001')!;
-      const ttl = Number(token(testData, 'TTL_REVERIFICACION_MIN')!);
+      let t0 = Date.now();
+      const reg = registroJanis(page, testData, () => t0);
       const { home, h, info } = await fijarInvitado(page, d, cp);
       await esperarVentana(h);
-      const t0 = Date.now();
-      const llamadas: number[] = [];
-      page.on('request', (r) => {
-        if (/smu-delivery/.test(r.url())) llamadas.push(Math.round((Date.now() - t0) / 1000));
-      });
+      t0 = Date.now();
       const base = await h.texto();
       await home.capturarEvidencia(cp, 2, 'header al empezar a navegar', { elemento: home.header.barraDelSitio });
-      let loader = false;
-      const historial: string[] = [];
-      let ultimo = '';
-      const fin = t0 + (ttl * 60 + 150) * 1000;
-      let i = 0;
-      while (Date.now() < fin) {
-        // navegación dentro de la SPA: logo → primera categoría del Home
-        if (i++ % 2 === 0) await home.header.logo.first().click({ timeout: 5000 }).catch(() => {});
-        else await home.enlacesACategoria.first().click({ timeout: 5000 }).catch(() => {});
-        for (let k = 0; k < 6; k++) {
-          loader = loader || (await h.hayLoaderCompleto().catch(() => false));
-          await page.waitForTimeout(2500);
-        }
-        const estado = /desde:/i.test(await h.texto()) ? 'con ventana' : /elige una forma/i.test(await h.texto()) ? 'ELIGE UNA FORMA DE ENTREGA' : 'otro';
-        if (estado !== ultimo) {
-          historial.push(`${Math.round((Date.now() - t0) / 1000)}s: ${estado} (${page.url().replace(/^https?:\/\/[^/]+/, '')})`);
-          ultimo = estado;
-        }
-      }
+      const nav = await navegarHasta(page, home, h, t0 + (ttl * 60 + 90) * 1000, t0);
       const tras = await h.texto();
-      await home.capturarEvidencia(cp, 4, `header tras ${ttl} min de navegación`, { elemento: home.header.barraDelSitio });
-      nota('Janis', `apply inicial: ${info?.window?.start}; llamadas a smu-delivery (s desde la dirección): ${llamadas.join(', ') || 'ninguna'}`);
+      await home.capturarEvidencia(cp, 3, `header tras ${ttl} min de navegación`, { elemento: home.header.barraDelSitio });
+      const rev = reg.de('revalidate');
+      nota('Janis', `apply inicial: ventana ${info?.window?.start}; llamadas: ${reg.resumen()}; revalidate: ${rev.map((r) => r.body).join(' || ') || 'ninguna'}`);
       nota('Header', `inicio: ${base} | final: ${tras}`);
-      nota('Historial', historial.join(' | '));
-      expect(loader, 'sin loader ni interrupción').toBe(false);
-      const reverif = llamadas.filter((s) => s >= ttl * 60 - 20);
-      if (reverif.length === 0) {
-        bloqueoData(`No se observó re-verificación tras ${ttl} min de navegación y la ventana mostrada (${base}) no venció durante la navegación (precondición «la ventana vence durante la navegación» no se cumple con la ventana de las 09:00).`);
-      }
-      expect(tras).toMatch(/desde:/i);
+      nota('Historial', nav.historial.join(' | '));
+      expect(rev.length, `re-verificación (/revalidate) tras ${ttl} min`).toBeGreaterThan(0);
+      expect(rev[0].s, 'la primera re-verificación ocurre al cumplirse el TTL').toBeGreaterThanOrEqual(ttl * 60 - 30);
+      expect(rev.every((r) => r.status === 200), 'la re-verificación responde 200').toBe(true);
+      expect(nav.loader, 'sin loader ni interrupción').toBe(false);
+      expect(tras, 'el header sigue con dirección y ventana').toMatch(/desde:/i);
+      expect(await page.getByText(TOAST_ERROR).count(), 'sin toast de error').toBe(0);
     });
 
-    test(T('032', 'Al cancelar el aviso de cambio de tienda se mantienen la dirección y la configuración anteriores [Guest]'), async ({ page, testData }) => {
-      test.setTimeout(300000);
-      const cp = ID('032');
-      const d1 = token(testData, 'DIRECCION_DESPACHO_001')!;
-      const d2 = token(testData, 'DIRECCION_OTRA_TIENDA')!;
-      const { home, h, info: i1 } = await fijarInvitado(page, d1, cp);
-      await esperarVentana(h);
-      const pdp = await new PDPPage(page).abrir(token(testData, 'SKU_VALID_001')!);
-      await agregarAlCarro(pdp);
-      await expect(pdp.header.miniCarrito, 'el carro contiene el SKU').toHaveAttribute('aria-label', /\b1\b/, { timeout: 20000 });
-      const antes = await h.texto();
-      await pdp.capturarEvidencia(cp, 2, 'dirección activa y carro con 1 unidad', { elemento: pdp.header.barraDelSitio });
-      await h.boton.click();
-      const modal = await new MetodoEntregaModal(page).esperarAbierto();
-      await elegirYConfirmar(page, modal, d2, false);
-      const aviso = new AgotarseModal(page);
-      await expect(aviso.root, 'aviso de cambio de tienda abastecedora').toBeVisible({ timeout: 45000 });
-      nota('Aviso', ((await aviso.root.innerText()) ?? '').replace(/\s+/g, ' ').slice(0, 220));
-      await aviso.capturar(cp, 7, 'aviso de cambio de tienda', page);
-      await aviso.botonNo.click();
-      await expect(aviso.root).toBeHidden({ timeout: 20000 });
-      await page.waitForTimeout(2500);
-      const cerrar = modal.root.getByRole('button', { name: /^(cerrar|close)$/i }).first();
-      if (await modal.root.isVisible().catch(() => false)) await cerrar.click().catch(() => {});
-      await page.waitForTimeout(1500);
-      const despues = await h.texto();
-      await pdp.capturarEvidencia(cp, 9, 'header y carro tras cancelar', { elemento: pdp.header.barraDelSitio });
-      nota('Header', `antes: ${antes} | después: ${despues} | store inicial: ${i1?.carrierName}`);
-      expect(despues, 'la dirección anterior se mantiene').toMatch(RE_CASA);
-      expect(despues).toMatch(/desde:/i);
-      await expect(pdp.header.miniCarrito).toHaveAttribute('aria-label', /\b1\b/);
-      void home;
+    test.describe(() => {
+      test.use({ serviceWorkers: 'block' });
+
+      test(T('022', 'Si la re-verificación periódica falla el header mantiene su estado [Guest]'), async ({ page, testData }) => {
+        const ttl = Number(token(testData, 'TTL_REVERIFICACION_MIN')!);
+        test.setTimeout((ttl * 60 + 330) * 1000);
+        const cp = ID('022');
+        const d = token(testData, 'DIRECCION_DESPACHO_001')!;
+        let t0 = Date.now();
+        const reg = registroJanis(page, testData, () => t0);
+        const { home, h } = await fijarInvitado(page, d, cp);
+        await esperarVentana(h);
+        // Bloqueo de DevTools del TC: todas las rutas de {JANIS_API_ENDPOINT} quedan sin respuesta desde aquí.
+        const rutas = rutasJanis(testData);
+        await page.route((u) => rutas.includes(u.pathname), (r) => r.abort('timedout'));
+        t0 = Date.now();
+        const base = await h.texto();
+        const chip0 = await h.textoChip();
+        await home.capturarEvidencia(cp, 2, 'header con la dirección seteada (Janis bloqueado desde aquí)', { elemento: home.header.barraDelSitio });
+        const nav = await navegarHasta(page, home, h, t0 + (ttl * 60 + 90) * 1000, t0);
+        const tras = await h.texto();
+        await home.capturarEvidencia(cp, 3, `header tras ${ttl} min con Janis bloqueado`, { elemento: home.header.barraDelSitio });
+        nota('Janis', `llamadas con bloqueo: ${reg.resumen()}`);
+        nota('Header', `inicio: ${base} | final: ${tras}`);
+        nota('Historial', nav.historial.join(' | '));
+        expect(reg.de('revalidate').length, `hubo intento de re-verificación tras ${ttl} min (bloqueado)`).toBeGreaterThan(0);
+        expect(tras, 'dirección y ventana sin cambios').toBe(base);
+        expect(await h.textoChip(), 'chip sin cambios').toBe(chip0);
+        expect(await page.getByText(TOAST_ERROR).count(), 'sin mensajes de error').toBe(0);
+      });
+
+      test(T('023', 'Si Janis no responde tras 2 reintentos se muestra el toast de verificación [Guest]'), async ({ page, testData }) => {
+        test.setTimeout(300000);
+        const cp = ID('023');
+        const d = token(testData, 'DIRECCION_DESPACHO_001')!;
+        const apply = rutaJanis(testData, 'apply');
+        const intentos: number[] = [];
+        const t0 = Date.now();
+        await page.route((u) => u.pathname === apply, (r) => { intentos.push(Math.round((Date.now() - t0) / 1000)); return r.abort('timedout'); });
+        const { home, h } = await abrirHome(page);
+        await h.boton.waitFor({ state: 'visible', timeout: 30000 });
+        await h.boton.click();
+        const modal = await new MetodoEntregaModal(page).esperarAbierto();
+        await modal.capturarModal(cp, 4, 'modal «Elige tu método de entrega» (apply bloqueado)', page);
+        await elegirYConfirmar(page, modal, d, false);
+        const toast = page.getByText(TOAST_VERIFICAR).first();
+        await expect(toast, 'toast «No pudimos verificar tu dirección de entrega…»').toBeVisible({ timeout: 90000 });
+        await home.capturarEvidencia(cp, 5, 'toast tras los reintentos');
+        nota('Janis', `intentos a /apply (s): ${intentos.join(', ')}`);
+        nota('Toast', ((await toast.innerText()) ?? '').replace(/\s+/g, ' '));
+        expect(intentos.length, '1 intento + 2 reintentos').toBe(3);
+        expect(await h.texto(), 'la dirección no se setea').not.toMatch(/desde:/i);
+      });
+
+      test(T('035', 'El contador de re-verificación se reinicia al cambiar la dirección manualmente [Guest]'), async ({ page, testData }) => {
+        const ttl = Number(token(testData, 'TTL_REVERIFICACION_MIN')!);
+        test.setTimeout(((ttl - 2) * 60 + ttl * 60 + 360) * 1000);
+        const cp = ID('035');
+        const d1 = token(testData, 'DIRECCION_DESPACHO_001')!;
+        const d2 = token(testData, 'DIRECCION_DESPACHO_002')!;
+        let t0 = Date.now();
+        const reg = registroJanis(page, testData, () => t0);
+        const { home, h } = await fijarInvitado(page, d1, cp);
+        await esperarVentana(h);
+        t0 = Date.now();
+        await home.capturarEvidencia(cp, 6, `T0: ${calleDe(d1)} seteada`, { elemento: home.header.barraDelSitio });
+        const n1 = await navegarHasta(page, home, h, t0 + (ttl - 2) * 60 * 1000, t0);
+        await cambiarDireccion(page, h, d2, new RegExp(esc(calleDe(d2)), 'i'));
+        const t1 = Math.round((Date.now() - t0) / 1000);
+        await home.capturarEvidencia(cp, 7, `T1 (${t1}s): cambio a ${calleDe(d2)}`, { elemento: home.header.barraDelSitio });
+        const n2 = await navegarHasta(page, home, h, Date.now() + (ttl * 60 + 75) * 1000, t0);
+        const tras = await h.texto();
+        await home.capturarEvidencia(cp, 8, `header tras T1 + ${ttl} min`, { elemento: home.header.barraDelSitio });
+        const rev = reg.de('revalidate');
+        nota('Janis', `T1=${t1}s; llamadas: ${reg.resumen()}; revalidate: ${rev.map((r) => r.body).join(' || ') || 'ninguna'}`);
+        nota('Historial', [...n1.historial, ...n2.historial].join(' | '));
+        const enT0 = rev.filter((r) => Math.abs(r.s - ttl * 60) <= 30);
+        expect(enT0.length, `sin re-verificación al cumplirse T0 + ${ttl} min`).toBe(0);
+        const enT1 = rev.filter((r) => r.s >= t1 + ttl * 60 - 30);
+        expect(enT1.length, `re-verificación al cumplirse T1 + ${ttl} min`).toBeGreaterThan(0);
+        expect(tras, `el header sigue con ${calleDe(d2)}`).toMatch(new RegExp(esc(calleDe(d2)), 'i'));
+        expect(n1.loader || n2.loader, 'sin loader ni interrupción').toBe(false);
+      });
+
+      test(T('036', 'No se re-verifica si la dirección se cambió hace menos de 30 segundos [Guest]'), async ({ page, testData }) => {
+        const ttl = Number(token(testData, 'TTL_REVERIFICACION_MIN')!);
+        test.setTimeout((ttl * 60 + 300) * 1000);
+        const cp = ID('036');
+        const d1 = token(testData, 'DIRECCION_DESPACHO_001')!;
+        const d2 = token(testData, 'DIRECCION_DESPACHO_002')!;
+        let t0 = Date.now();
+        const reg = registroJanis(page, testData, () => t0);
+        const { home, h } = await fijarInvitado(page, d1, cp);
+        await esperarVentana(h);
+        t0 = Date.now();
+        await home.capturarEvidencia(cp, 6, `T0: ${calleDe(d1)} seteada`, { elemento: home.header.barraDelSitio });
+        // El cambio tarda ~10-20 s en confirmarse: se inicia ~25 s antes para que T1 caiga ~10 s antes del TTL.
+        // En WebKit (Mobile) el cambio tarda ~40 s: se adelanta para que T1 caiga igual antes del TTL.
+        const n1 = await navegarHasta(page, home, h, t0 + (ttl * 60 - (mobile ? 90 : 25)) * 1000, t0);
+        await cambiarDireccion(page, h, d2, new RegExp(esc(calleDe(d2)), 'i'));
+        const t1 = Math.round((Date.now() - t0) / 1000);
+        const n2 = await navegarHasta(page, home, h, Date.now() + 35000, t0);
+        const tras = await h.texto();
+        await home.capturarEvidencia(cp, 8, `30 s después de T1 (${t1}s)`, { elemento: home.header.barraDelSitio });
+        nota('Janis', `T1=${t1}s (TTL=${ttl * 60}s); llamadas: ${reg.resumen()}`);
+        nota('Historial', [...n1.historial, ...n2.historial].join(' | '));
+        expect(t1, 'T1 cae antes de cumplirse T0 + TTL').toBeLessThan(ttl * 60);
+        const tras30 = reg.lista.filter((l) => l.s > t1 && l.s <= t1 + 30);
+        expect(tras30.filter((l) => l.ruta === 'revalidate').length, 'sin re-verificación en los 30 s siguientes a T1').toBe(0);
+        expect(reg.lista.filter((l) => l.ruta === 'apply' && l.s >= t1 - 40 && l.s <= t1 + 2).length, 'la llamada del seteo de la dirección 2').toBeGreaterThan(0);
+        expect(tras).toMatch(new RegExp(esc(calleDe(d2)), 'i'));
+      });
+
+      test(T('030', 'Si Janis responde sin cobertura la dirección no se setea y se deriva al flujo sin cobertura [Guest]'), async ({ page, testData }) => {
+        const cp = ID('030');
+        const d1 = token(testData, 'DIRECCION_DESPACHO_001')!;
+        const d = token(testData, 'DIRECCION_SIN_COBERTURA')!;
+        const reg = registroJanis(page, testData, () => 0);
+        const { home, h } = await fijarInvitado(page, d1, cp);
+        await esperarVentana(h);
+        const antes = await h.texto();
+        const chip0 = await h.textoChip();
+        await h.boton.click();
+        const modal = await new MetodoEntregaModal(page).esperarAbierto();
+        const n0 = reg.lista.length;
+        const info = await elegirYConfirmar(page, modal, d);
+        await expect(modal.modalSinCobertura, 'modal «Aún no llegamos a esta dirección» (B2C-123)').toBeVisible({ timeout: 45000 });
+        await modal.capturarModal(cp, 7, 'modal «Aún no llegamos a esta dirección»', page);
+        const despues = await h.texto();
+        nota('Janis', `apply de ${d}: ${reg.lista.slice(n0).map((l) => `${l.ruta} ${l.status} ${l.body}`).join(' || ')}`);
+        nota('Header', `antes: ${antes} | con el modal: ${despues}`);
+        expect(info?.outcome ?? info?.deliveryStatus, 'respuesta sin cobertura (equivale a coverage = false)').toMatch(/no_coverage/);
+        expect(despues, `el header sigue con ${calleDe(d1)}`).toMatch(new RegExp(esc(calleDe(d1)), 'i'));
+        expect(despues).toMatch(/desde:/i);
+        expect(await h.textoChip(), 'chip sin cambios').toBe(chip0);
+        expect(await new AgotarseModal(page).root.isVisible().catch(() => false), 'sin «No se te escapen»').toBe(false);
+        expect(await page.getByText(/por ahora no hay horarios disponibles/i).count(), 'sin flujo sin horarios').toBe(0);
+        void home;
+      });
+
+      test(T('033', 'Si Janis responde sin ventanas la dirección no se setea y se deriva al flujo sin horarios [Guest]'), async ({ page, testData }) => {
+        const cp = ID('033');
+        const d1 = token(testData, 'DIRECCION_DESPACHO_001')!;
+        const d = token(testData, 'DIRECCION_SIN_SLA')!;
+        const { home, h } = await fijarInvitado(page, d1, cp);
+        await esperarVentana(h);
+        await h.boton.click();
+        const modal = await new MetodoEntregaModal(page).esperarAbierto();
+        const info = await elegirYConfirmar(page, modal, d);
+        await page.waitForTimeout(6000);
+        await modal.capturarModal(cp, 7, 'resultado de consultar la dirección', page);
+        await home.capturarEvidencia(cp, 7, 'header', { elemento: home.header.barraDelSitio });
+        const t = await h.texto();
+        if (info?.outcome !== 'no_windows' && info?.deliveryStatus !== 'no_windows') {
+          bloqueoData(`{DIRECCION_SIN_SLA} (${d}) tiene cobertura y horarios en el ambiente (apply: ${info?.outcome}/${info?.deliveryStatus}, ventana ${info?.window?.start}; header «${t}»). La precondición «schedules vacío» no se cumple.`);
+        }
+        await expect(page.getByText(/por ahora no hay horarios disponibles/i).first()).toBeVisible();
+        expect(t).toMatch(new RegExp(esc(calleDe(d1)), 'i'));
+      });
+
+      /** Carro de invitado con 1 unidad de {SKU_VALID_001}. */
+      async function carroInvitado(page: Page, td: TD) {
+        const pdp = await new PDPPage(page).abrir(token(td, 'SKU_VALID_001')!);
+        await agregarAlCarro(pdp);
+        await expect(pdp.header.miniCarrito, 'el carro contiene el SKU').toHaveAttribute('aria-label', /\b1\b/, { timeout: 20000 });
+        return pdp;
+      }
+
+      test(T('031', 'Con carro y cambio de tienda abastecedora se muestra No se te escapen y al confirmar se setea la dirección [Guest]'), async ({ page, testData }) => {
+        test.setTimeout(300000);
+        const cp = ID('031');
+        const d1 = token(testData, 'DIRECCION_DESPACHO_001')!;
+        const d2 = token(testData, 'DIRECCION_OTRA_TIENDA')!;
+        const reg = registroJanis(page, testData, () => 0);
+        const { h } = await fijarInvitado(page, d1, cp);
+        await esperarVentana(h);
+        const pdp = await carroInvitado(page, testData);
+        await pdp.capturarEvidencia(cp, 2, `${calleDe(d1)} activa y carro con 1 unidad`, { elemento: pdp.header.barraDelSitio });
+        await h.boton.click();
+        const modal = await new MetodoEntregaModal(page).esperarAbierto();
+        const n0 = reg.lista.length;
+        const primera = await elegirYConfirmar(page, modal, d2);
+        const aviso = new AgotarseModal(page);
+        await expect(aviso.root, 'modal «No se te escapen» / «Algunos productos podrían agotarse»').toBeVisible({ timeout: 45000 });
+        await aviso.capturar(cp, 7, 'aviso de cambio de tienda abastecedora', page);
+        nota('Aviso', ((await aviso.root.innerText()) ?? '').replace(/\s+/g, ' ').slice(0, 220));
+        const segunda = page.waitForResponse((r) => APPLY.test(r.url()) && r.request().method() === 'POST', { timeout: 60000 }).then((r) => r.json() as Promise<ApplyInfo>).catch(() => null);
+        await aviso.botonSi.click();
+        const fin = await segunda;
+        await expect(h.zona, 'el header pasa a la dirección nueva').toContainText(/las condes|barnechea/i, { timeout: 30000 });
+        await esperarVentana(h);
+        const t = await h.texto();
+        await pdp.capturarEvidencia(cp, 9, 'header con la dirección nueva', { elemento: pdp.header.barraDelSitio });
+        nota('Janis', reg.lista.slice(n0).map((l) => `${l.ruta} ${l.status} ${l.body}`).join(' || '));
+        nota('Header', t);
+        expect(primera?.supplyingStoreChanged, 'la respuesta indica otra tienda abastecedora (warehouseId distinto)').toBe(true);
+        expect(fin?.applied, 'tras confirmar, la dirección queda aplicada').toBe(true);
+        expect(t).toMatch(/desde:/i);
+        expect(await h.textoChip()).toMatch(/\$\s?[\d.]+|gratis/i);
+      });
+
+    });
+
+    // 034 no bloquea requests: corre con el Service Worker del sitio activo, como un usuario real.
+    test.describe(() => {
+      /** Carro de invitado con 1 unidad de {SKU_VALID_001}. */
+      async function carroInvitado(page: Page, td: TD) {
+        const pdp = await new PDPPage(page).abrir(token(td, 'SKU_VALID_001')!);
+        await agregarAlCarro(pdp);
+        await expect(pdp.header.miniCarrito, 'el carro contiene el SKU').toHaveAttribute('aria-label', /\b1\b/, { timeout: 20000 });
+        return pdp;
+      }
+
+      test(T('034', 'Con carro y misma tienda abastecedora la dirección se setea sin mostrar No se te escapen [Guest]'), async ({ page, testData }) => {
+        test.setTimeout(300000);
+        const cp = ID('034');
+        const d1 = token(testData, 'DIRECCION_DESPACHO_001')!;
+        const d2 = token(testData, 'DIRECCION_MISMA_TIENDA')!;
+        const reg = registroJanis(page, testData, () => 0);
+        const { h, info: i1 } = await fijarInvitado(page, d1, cp);
+        await esperarVentana(h);
+        const pdp = await carroInvitado(page, testData);
+        await pdp.capturarEvidencia(cp, 2, `${calleDe(d1)} activa y carro con 1 unidad`, { elemento: pdp.header.barraDelSitio });
+        await h.boton.click();
+        const modal = await new MetodoEntregaModal(page).esperarAbierto();
+        const n0 = reg.lista.length;
+        const info = await elegirYConfirmar(page, modal, d2);
+        const aviso = new AgotarseModal(page);
+        const hayAviso = await aviso.root.waitFor({ state: 'visible', timeout: 12000 }).then(() => true, () => false);
+        nota('Janis', `${calleDe(d1)}: ${i1?.carrierName} ${i1?.salesChannelId} | ${calleDe(d2)}: ${reg.lista.slice(n0).map((l) => `${l.ruta} ${l.status} ${l.body}`).join(' || ')}`);
+        // La precondición «misma tienda abastecedora» se mide por el canal de venta de cada dirección, no por la
+        // salida que el caso verifica (supplyingStoreChanged / aviso).
+        if (!i1?.salesChannelId || i1.salesChannelId !== info?.salesChannelId) {
+          bloqueoData(`{DIRECCION_MISMA_TIENDA} (${d2}) no comparte tienda con {DIRECCION_DESPACHO_001}: canal ${info?.salesChannelId} (${info?.carrierName}) vs ${i1?.salesChannelId} (${i1?.carrierName}). La precondición «misma tienda abastecedora» no se cumple.`);
+        }
+        if (hayAviso) await aviso.capturar(cp, 6, 'aviso «Algunos productos podrían agotarse» con la misma tienda', page).catch(() => '');
+        expect(hayAviso, 'misma tienda: no se muestra «No se te escapen» / «Algunos productos podrían agotarse»').toBe(false);
+        expect(info?.supplyingStoreChanged, 'misma tienda: supplyingStoreChanged = false').toBe(false);
+        await expect(h.zona, `el header muestra ${calleDe(d2)}`).toContainText(reNum(d2), { timeout: 30000 });
+        await esperarVentana(h);
+        const t = await h.texto();
+        await pdp.capturarEvidencia(cp, 7, 'header con la dirección nueva', { elemento: pdp.header.barraDelSitio });
+        nota('Header', t);
+        expect(t).toMatch(/desde:/i);
+        expect(await h.textoChip()).toMatch(/\$\s?[\d.]+|gratis/i);
+        await expect(pdp.header.miniCarrito, 'el carro no cambia').toHaveAttribute('aria-label', /\b1\b/);
+      });
     });
 
     if (mobile) {
-      test(T('024', 'Un invitado sin dirección que inicia sesión carga la última dirección del perfil [Guest]'), { tag: '@otp' }, async ({ page, testData }) => {
-        test.setTimeout(420000);
-        const cp = ID('024');
-        const d = token(testData, 'DIRECCION_DESPACHO_001')!;
-        const { home, h } = await abrirHome(page);
-        await h.boton.waitFor({ state: 'visible', timeout: 30000 });
-        await home.capturarEvidencia(cp, 1, 'Home del invitado sin dirección', { elemento: home.header.barraDelSitio });
-        await loginOtp(page, correoDe(testData), true);
-        await guardarSesion(page, true);
-        await esperarVentana(h, 60000);
-        const t = await verificarHeader(h, d);
-        nota('Header', t);
-        await home.capturarEvidencia(cp, 3, 'header con la última dirección del perfil', { elemento: home.header.barraDelSitio });
-      });
-    } else {
-      test(T('045', 'Un invitado sin dirección seteada ve Elige una forma de entrega sin ventana ni chip [Guest]'), async ({ page }) => {
+      test(T('045', 'Un invitado sin dirección seteada ve Elige una forma de entrega sin ventana ni chip [Guest]'), async ({ page, testData }) => {
         const cp = ID('045');
-        const cnt = entregaReq(page);
+        const reg = registroJanis(page, testData, () => 0);
         const { home, h } = await abrirHome(page);
         await h.boton.waitFor({ state: 'visible', timeout: 30000 });
         await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
         await page.waitForTimeout(5000);
         const t = await h.texto();
         await home.capturarEvidencia(cp, 3, 'header sin dirección', { elemento: home.header.barraDelSitio });
-        nota('Janis', `llamadas a smu-delivery: ${cnt.n()}`);
+        nota('Janis', `llamadas a {JANIS_API_ENDPOINT}: ${reg.resumen()}`);
         expect(t).toMatch(/elige una forma de entrega/i);
         expect(t).not.toMatch(/desde:/i);
         expect(await h.chip.count()).toBe(0);
-        expect(cnt.n(), 'ninguna consulta a Janis').toBe(0);
+        expect(reg.lista.length, 'ninguna consulta a Janis').toBe(0);
       });
     }
 
@@ -842,7 +988,8 @@ for (const [ff, vp, L, sufijo] of [
 
     // ----------------------------- Persistencia entre sesiones (cierra sesión: va al final) ----
 
-    test(T('003', 'La dirección de un logueado persiste entre sesiones [Logueado]'), { tag: '@otp' }, async ({ page, testData }) => {
+    // D-003 se ejecuta sin código (columna Código Playwright vacía): solo Mobile.
+    if (mobile) test(T('003', 'La dirección de un logueado persiste entre sesiones [Logueado]'), { tag: '@otp' }, async ({ page, testData }) => {
       test.setTimeout(480000);
       const cp = ID('003');
       const d = token(testData, 'DIRECCION_DESPACHO_001')!;

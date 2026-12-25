@@ -156,7 +156,7 @@ for (const PLATAFORMA of AMBAS) test.describe(`B2C-122 — Modal de productos qu
     const aparecio = await visibleEn(agotarse.titulo, 10000);
     if (aparecio) await agotarse.capturarEvidencia(cp, 5, 'modal de agotarse (inesperado)');
     expect(aparecio, 'no se muestra el modal "Algunos productos podrían agotarse"').toBe(false);
-    await tolerante(() => expect(nav.metodoDeEntrega, 'el Store Locator queda con la dirección nueva').toContainText('Artigas 3250', { timeout: 45000 }));
+    await tolerante(() => expect(nav.metodoDeEntrega, 'el Store Locator queda con la dirección nueva').toContainText(misma.split(',')[0].replace(/^(avenida|av\.?)\s+/i, ''), { timeout: 45000 }));
     await new HomeScreen(screen, p).capturarEvidencia(cp);
   });
 

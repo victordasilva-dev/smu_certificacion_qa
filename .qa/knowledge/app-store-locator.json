@@ -115,6 +115,12 @@
     "Búsqueda tipo comuna ('Providencia') -> sugerencia 'Providencia, Chile' -> Detalles de la dirección con 'Providencia' / 'Providencia, Región Metropolitana' (CA4 OK en exploración).",
     "{DIRECCION_PLUS_CODE} 'HG74+86G Las Condes, Chile' aparece como sugerencia y llega al PIN con 'Las Condes, Región Metropolitana', pero al confirmar: 'Aún no llegamos a esta dirección' (sin cobertura).",
     "GPS sin señal: pm grant ACCESS_FINE/COARSE_LOCATION + 'cmd location set-location-enabled false' -> 'Activar mi ubicación actual' muestra el toast 'No pudimos obtener tu ubicación actual. Inténtalo nuevamente.' (helpers en tests-app/support/adbAndroid.ts). Reactivar la ubicación después.",
-    "Sin pm clear, al relanzar la app el invitado conserva la dirección de la sesión anterior (visto 2026-10-16 tras APP-036; relevante para APP-031)."
+    "Sin pm clear, al relanzar la app el invitado conserva la dirección de la sesión anterior (visto 2026-10-16 tras APP-036; relevante para APP-031).",
+    "2026-12-24 (B2C-26 APP, v1.0.1): modo avión del emulador ({HERRAMIENTA_PROXY_APP}) SÍ induce los toasts de error de cambiar dirección (APP-020, tarda 30-60 s) y de eliminar (APP-027), y la falta de sugerencias de Google (APP-005); NO induce 'Ups, algo salió mal' al abrir el modal logueado: las direcciones salen de memoria (APP-009/010 Bloqueado Data).",
+    "El toast de error 'Lo sentimos, no pudimos cambiar tu dirección' no siempre aparece en el árbol de accesibilidad: detectarlo por la franja rosada en la captura (franjaToastError en tests-app/B2C-26.spec.ts). La X del modal tampoco está en el árbol.",
+    "Android 13: 'cmd location set-location-enabled false' abre el diálogo del sistema 'No location access' (Close / Turn on location) encima del modal; cerrarlo con 'Close' antes de tocar 'Activar mi ubicación actual' (APP-014).",
+    "Logueado: agregar una dirección nueva desde el Store Locator pide OTP ('Autenticación requerida', código de 5 min) antes de fijarla (APP-029).",
+    "Header del invitado recién fijada la dirección: solo 'Vilanova 122' + 'Desde…' + chevron, sin comuna (B2C-1838); tras reabrir la app muestra 'Vilanova 122, Las Condes, Región…' y la dirección persiste al cerrar la app (B2C-1839).",
+    "{COMPRADOR_DIRECCION_SIN_COBERTURA_USER} (vhchirinos+nocobertura) no existe en DEV: la app abre 'Crear cuenta'. {COMPRADOR_SIN_HISTORIAL_USER} tiene guardada 'Camino La Fuente 1589' (activa)."
   ]
 }
