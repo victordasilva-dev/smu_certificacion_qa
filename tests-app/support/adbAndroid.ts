@@ -12,7 +12,7 @@ import { soloAndroid } from './dispositivo';
  */
 
 function adb(args: string[], serial?: string): Buffer {
-  return execFileSync('adb', [...(serial ? ['-s', serial] : []), ...args], { maxBuffer: 64e6 });
+  return execFileSync('adb', [...(serial ? ['-s', serial] : []), ...args], { maxBuffer: 64e6, windowsHide: true });
 }
 
 /** Coordenadas que el emulador entrega hoy como ubicación del dispositivo (último fix de GPS). */

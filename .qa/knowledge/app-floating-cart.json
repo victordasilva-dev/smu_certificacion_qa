@@ -1,6 +1,6 @@
 {
  "flow": "app-floating-cart",
- "last_updated": "2026-11-16T19:00:00Z",
+ "last_updated": "2026-12-29",
  "version": 2,
  "description": "Floating Cart de la app Unimarc (componente 'Ir al carro' anclado sobre la TabBar). Objeto de la HU B2C-188.",
  "source": {
@@ -95,7 +95,8 @@
   "Tarjeta SRP con el SKU en carro: 'Quitar del carro' con 1 un.; 'Quitar una unidad' con >1; 'product-increment-<sku>' para sumar.",
   "Invitado SIN direccion (v1.0, 2026-11-16): 'Agregar' en PDP y en la vitrina del Home abre 'Elige tu metodo de entrega' -> no arma carro (el 2026-10-14 en v1.0.7 si dejaba).",
   "CUENTAS (2026-11-16): {COMPRADOR_USER}=vhchirinos+comprador (Calle Uno 23, La Florida; umbral 60.000); {COMPRADOR_COLABORADOR_USER}=vhchirinos+empleado NO existe en DEV (abre 'Crear cuenta'); {COMPRADOR_DIAMANTE_USER}=vhchirinos+diamante figura 'Socio Oro' y aplica 60.000; {COMPRADOR_MEMBRESIA_USER}=vhchirinos+noaddress sin direccion, no arma carro.",
-  "OTP: sesion() de support/sesionOtp.ts con saludo /Hola, / reutiliza CUALQUIER sesion abierta: para cambiar de cuenta pasar un saludo que no calce (/(?!)/). El spec espera el codigo 5 min: responder el pedido apenas aparece."
+  "OTP: sesion() de support/sesionOtp.ts con saludo /Hola, / reutiliza CUALQUIER sesion abierta: para cambiar de cuenta pasar un saludo que no calce (/(?!)/). El spec espera el codigo 5 min: responder el pedido apenas aparece.",
+  "2026-12-29 APP versionCode 9: el botón cart-checkout del carro se expone en el árbol con label «busy» y su texto hijo («Continuar con la entrega» / «Mínimo de compra $Y») no llega a viewTree(); el estado se lee con isEnabled del nodo. El toast de alcohol (CA8) no aparece con 653466 (selloAlcohol=Yes): bug B2C-1885, verificado con ráfaga de screencap dentro del dispositivo."
  ],
  "page_objects": {
   "exists": true,

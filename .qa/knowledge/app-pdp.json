@@ -1,0 +1,28 @@
+{
+  "flow": "app-pdp",
+  "description": "PDP de la app nativa Unimarc (Android, versionCode 8 / versionName 1.0, paquete cl.smu.unimarcapp.sfcc.qa): App Links, pantalla de error de carga, skeleton y 404 de producto.",
+  "suite": "B2C-31 APP",
+  "last_verified": "2026-12-28",
+  "screen_objects": ["tests-app/pages/PdpScreen.ts", "tests-app/pages/ListadoScreen.ts", "tests-app/pages/HomeScreen.ts"],
+  "spec": "tests-app/B2C-31.spec.ts",
+  "selectors": {
+    "galeria": "getByTestId('pdp-gallery-page') (label 'Imagen i de N') — indicador fiable de PDP cargada; 'Agregar' NO sirve porque las tarjetas del Home también lo tienen",
+    "corazon": "getByRole('button', { name: 'Agregar a mis productos' })",
+    "compartir": "sin label, testID ni rol de botón: el ícono justo debajo del corazón de la PDP (PdpScreen.botonCompartir → bounds → disp.tocarNodo). OJO: el 'button' siguiente al corazón en el árbol es «Guardar en listas» (a un invitado le abre el login), y los demás corazones de la pantalla son de tarjetas de carruseles: tomar el primero por y",
+    "flecha_volver": "sin label: nodo pulsable a la izquierda del título (PdpScreen.flechaVolver → disp.tocarNodo)",
+    "error_carga": "textos 'Tuvimos un problema al cargar tu producto', 'Estamos trabajando para solucionarlo. Intenta nuevamente en unos segundos.', 'Código de error: APP-NETWORK', botones 'Reintentar' e 'Ir a inicio', emoji '⚠️'",
+    "home": "getByTestId('navbar-membership') solo existe en el Home; 'delivery-open' es el selector de entrega"
+  },
+  "observations": [
+    "2026-12-28: el build declara App Links verificados para https://smu-dev-development.sfdc-8tgtt5-ecom1.exp-delivery.com con paths /product/, /category/, /pages/, /cart, /locales y /*/*.html. El usuario los tenía 'Disabled' en el emulador: `pm set-app-links-user-selection --user 0 --package <pkg> true <host>`. Con eso {PLP_URL} abre la PLP en la app (Vacuno, 16 productos) y un /product/<sku> válido abre su PDP, en frío y en caliente. disp.abrirEnlace usa device.openUrl.",
+    "2026-12-28: deep link a /product/900000000000155923-UN (inexistente): la app abre el Home con el toast 'Algo salió mal, intenta más tarde'; no hay pantalla 404 de producto (en frío y en caliente).",
+    "2026-12-28: modo avión ({HERRAMIENTA_PROXY_APP}) antes de tocar la tarjeta: la PDP queda en skeleton + toast 'Algo salió mal' y a los ~25 s muestra la pantalla de error APP-NETWORK.",
+    "2026-12-28: tras desactivar el modo avión (red LTE validada en dumpsys connectivity), 'Reintentar' vuelve a mostrar skeleton y otra vez APP-NETWORK; reabrir la PDP desde la búsqueda tampoco carga. Solo se recupera forzando el cierre de la app. Mismo patrón que [[app-mis-envios-horarios]] (SL-NET tras modo avión).",
+    "2026-12-28 (control con svc data, wifi apagado): `svc data disable` → error APP-NETWORK; `svc data enable` → red LTE 101 IS_VALIDATED; 10 s después 'Reintentar' muestra skeleton y otra vez APP-NETWORK (60 s). Forzando el cierre, la PDP carga al instante. No depende del modo avión: la app no se recupera cuando vuelve la conexión. OJO: `svc data enable` tarda en levantar la red (Active default network: none ~1 min); esperar 'Active default network: <n>' antes de reintentar, no un grep de IS_VALIDATED (puede matchear otra red).",
+    "2026-12-28: red lenta ({RED_LENTA_APP}: adb emu network speed gsm + delay gprs): un deep link en caliente no llega a la PDP (toast de error en el Home). Abriendo la PDP desde la búsqueda y aplicando la red lenta justo antes del tap, el skeleton (gris #E0E0E0 en imagen y botón) se ve y al volver a red full carga la PDP. Detección por píxel: disp.colorRelativo(0.5,0.25) y (0.5,0.676) en Pixel 4 1080x2280.",
+    "2026-12-28: la PDP de 000000000000028594-KGV (Abastero vacuno) muestra formato 'Individual' mientras su tarjeta en la PLP muestra '1.8 kg'.",
+    "2026-12-28: c_isSponsor y c_isMarketPlace se leen del SSR web (curl con User-Agent de navegador; sin UA responde vacío). 634741 tiene c_isSponsor=true (la web muestra 'Patrocinado'); 217756 tiene c_isMarketPlace=true y no tiene atributo de vendedor (la web muestra 'Vendido por true').",
+    "2026-12-28: tras pm clear la app pide el permiso de notificaciones (API 33): borrarDatosApp lo otorga por pm grant."
+  ],
+  "history": []
+}

@@ -1,124 +1,125 @@
 {
-  "flow": "checkout-datos-entrega",
-  "updated": "2026-10-14",
-  "suites": [
-    "B2C-148",
-    "B2C-189"
+ "flow": "checkout-datos-entrega",
+ "updated": "2026-10-14",
+ "suites": [
+  "B2C-148",
+  "B2C-189"
+ ],
+ "entry_url": "/cart -> 'Continuar con la entrega' -> (modal '¡Que no se te olviden!' -> 'Continuar') -> /checkout/entrega",
+ "auth": {
+  "type": "correo + OTP (ver login-solo-correo)",
+  "storage_state": ".qa/auth/b148-user.json (reutilizable entre chromium y webkit)",
+  "notes": "Cambiar de método (despacho <-> retiro, o a otra dirección guardada) con sesión pide 'Algunos productos podrían agotarse' -> 'Sí, continuar' y luego OTP 'Autenticación requerida' (válido 5 min)."
+ },
+ "page_objects": [
+  "tests/pages/DatosEntregaPage.ts",
+  "tests/pages/CarroPage.ts (continuarConLaEntrega)"
+ ],
+ "selectors": {
+  "preferred": [
+   {
+    "description": "Título",
+    "selector": "getByRole('heading', {name: 'Datos de entrega'})",
+    "type": "getByRole"
+   },
+   {
+    "description": "Resumen: 'Enviaremos tu compra a:' / 'Retira tu compra en:' + 'Fecha de entrega:' / 'Fecha de retiro:' y su p hermano",
+    "selector": "main p filter + following-sibling::p[1]",
+    "type": "css/xpath"
+   },
+   {
+    "description": "Días: botones con aria-pressed bajo '¿Cuándo quieres recibir|retirar tu compra?'",
+    "selector": "p(pregunta)/following-sibling::*[1] getByRole(button)",
+    "type": "xpath+role"
+   },
+   {
+    "description": "Horarios: botones con aria-pressed bajo '¿Cuál es tu horario de preferencia?' (texto '09:00 - 12:00 hrs' + costo '$2.990' en despacho)",
+    "selector": "p(pregunta)/following-sibling::*[1] getByRole(button)",
+    "type": "xpath+role"
+   },
+   {
+    "description": "Loader al guardar ventana",
+    "selector": ".chakra-spinner (texto 'Loading...')",
+    "type": "css"
+   },
+   {
+    "description": "Toast",
+    "selector": "getByRole('status') hasText 'La fecha de despacho|retiro ha sido actualizada correctamente.' + button 'Close'",
+    "type": "getByRole"
+   },
+   {
+    "description": "CTA",
+    "selector": "getByRole('button', {name: 'Ir a pagar'})",
+    "type": "getByRole"
+   },
+   {
+    "description": "Ícono ▾ de la tarjeta rosada (dirección o tienda): button aria-label 'Cambiar'. Abre el drawer 'Elige tu método de entrega' sobre /checkout/entrega, en la pestaña del método activo",
+    "selector": "getByTestId('sf-entrega-change-location')",
+    "type": "getByTestId"
+   }
   ],
-  "entry_url": "/cart -> 'Continuar con la entrega' -> (modal '¡Que no se te olviden!' -> 'Continuar') -> /checkout/entrega",
-  "auth": {
-    "type": "correo + OTP (ver login-solo-correo)",
-    "storage_state": ".qa/auth/b148-user.json (reutilizable entre chromium y webkit)",
-    "notes": "Cambiar de método (despacho <-> retiro, o a otra dirección guardada) con sesión pide 'Algunos productos podrían agotarse' -> 'Sí, continuar' y luego OTP 'Autenticación requerida' (válido 5 min)."
+  "fallback": [],
+  "deprecated": []
+ },
+ "network": [
+  {
+   "method": "POST?",
+   "url": "/mobify/proxy/api/custom/smu-delivery/v1/organizations/f_ecom_bmkg_dev/window?siteId=Unimarc",
+   "when": "al elegir otro horario (candidato a {VENTANA_API_ENDPOINT})"
   },
-  "page_objects": [
-    "tests/pages/DatosEntregaPage.ts",
-    "tests/pages/CarroPage.ts (continuarConLaEntrega)"
-  ],
-  "selectors": {
-    "preferred": [
-      {
-        "description": "Título",
-        "selector": "getByRole('heading', {name: 'Datos de entrega'})",
-        "type": "getByRole"
-      },
-      {
-        "description": "Resumen: 'Enviaremos tu compra a:' / 'Retira tu compra en:' + 'Fecha de entrega:' / 'Fecha de retiro:' y su p hermano",
-        "selector": "main p filter + following-sibling::p[1]",
-        "type": "css/xpath"
-      },
-      {
-        "description": "Días: botones con aria-pressed bajo '¿Cuándo quieres recibir|retirar tu compra?'",
-        "selector": "p(pregunta)/following-sibling::*[1] getByRole(button)",
-        "type": "xpath+role"
-      },
-      {
-        "description": "Horarios: botones con aria-pressed bajo '¿Cuál es tu horario de preferencia?' (texto '09:00 - 12:00 hrs' + costo '$2.990' en despacho)",
-        "selector": "p(pregunta)/following-sibling::*[1] getByRole(button)",
-        "type": "xpath+role"
-      },
-      {
-        "description": "Loader al guardar ventana",
-        "selector": ".chakra-spinner (texto 'Loading...')",
-        "type": "css"
-      },
-      {
-        "description": "Toast",
-        "selector": "getByRole('status') hasText 'La fecha de despacho|retiro ha sido actualizada correctamente.' + button 'Close'",
-        "type": "getByRole"
-      },
-      {
-        "description": "CTA",
-        "selector": "getByRole('button', {name: 'Ir a pagar'})",
-        "type": "getByRole"
-      },
-      {
-        "description": "Ícono ▾ de la tarjeta rosada (dirección o tienda): button aria-label 'Cambiar'. Abre el drawer 'Elige tu método de entrega' sobre /checkout/entrega, en la pestaña del método activo",
-        "selector": "getByTestId('sf-entrega-change-location')",
-        "type": "getByTestId"
-      }
-    ],
-    "fallback": [],
-    "deprecated": []
+  {
+   "url": "/mobify/proxy/api/custom/smu-delivery/v1/organizations/f_ecom_bmkg_dev/schedule?siteId=Unimarc",
+   "when": "carga de días/horarios"
   },
-  "network": [
-    {
-      "method": "POST?",
-      "url": "/mobify/proxy/api/custom/smu-delivery/v1/organizations/f_ecom_bmkg_dev/window?siteId=Unimarc",
-      "when": "al elegir otro horario (candidato a {VENTANA_API_ENDPOINT})"
-    },
-    {
-      "url": "/mobify/proxy/api/custom/smu-delivery/v1/organizations/f_ecom_bmkg_dev/schedule?siteId=Unimarc",
-      "when": "carga de días/horarios"
-    },
-    {
-      "method": "POST",
-      "url": "/mobify/proxy/api/custom/smu-delivery/v1/organizations/f_ecom_bmkg_dev/window?siteId=Unimarc",
-      "when": "al elegir otro horario (= {JANIS_API_ENDPOINT}, 2a entrada)"
-    }
-  ],
-  "waits": {
-    "cambio_de_fecha": "sin loader; horarios se refrescan al instante con uno aria-pressed",
-    "cambio_de_horario": "spinner ~1 s, skeletons, toast a ~5 s del clic, toast visible ~4,4 s"
-  },
-  "observations": [
-    "Subtotal en despacho = subtotal del carro + costo de la ventana ($2.990 en todas las ventanas al 2026-10-13); en retiro no hay línea Despacho.",
-    "Tras volver a la dirección guardada, el Store Locator del header muestra la etiqueta ('Casa') en vez de la calle.",
-    "Cuenta {USER_AUTH_001} (alias vhchirinos+comprador) tiene direcciones guardadas Casa (Calle Uno 23, La Florida), Otra Casa, Camino La Fuente 1589 y 'Sin cobertura'.",
-    "Retiro: al elegir otro horario NO hay loader (.chakra-spinner ni skeleton); los botones de horario solo pasan a disabled un instante y el toast sale a ~1,8 s. En despacho sí hay spinner. Bugs B2C-1200 (Desktop) y B2C-1201 (Mobile), 2026-10-13.",
-    "Vigilar loader y toast en paralelo: una espera del loader en serie (8 s) deja pasar el toast de retiro (~4 s). Esperar networkidle antes de clicar el horario: con /schedule en vuelo el render tardío pisa la selección.",
-    "Subtotal en /checkout/entrega: el monto comparte contenedor con el p \"Subtotal\" pero no es su hermano directo (hay un nodo en medio): buscar el p /^\\$[\\d.]+$/ dentro del padre.",
-    "Modal de método de entrega, Retiro en tienda: el buscador no encuentra \"Unimarc Las Condes\" (nombre completo); buscar \"Las Condes\" y clicar el texto exacto.",
-    "Mobile 390x844: el saludo de sesión no se ve como texto; está en el nombre accesible del botón avatar (\"Hola, <nombre>\") -> HeaderFull.saludo.",
-    "B2C-189 (2026-10-14): cambiar a una dirección nueva desde el ícono ▾ (sugerencia → Continuar con detalles → Agregar dirección → 'Algunos productos podrían agotarse' → OTP) cierra el drawer, hay spinner, el header pasa a la nueva dirección pero la tarjeta de Mis Envíos sigue mostrando la anterior, incluso recargando.",
-    "{DIRECCION_OTRA_TIENDA} = 'A. Las Conder 14791, Lo Barnechea' (typo): Google sugiere 'Avenida Las Condes 14791 … Lo Barnechea' y la guarda como 'Avenida Las Condes 14791, Las Condes'.",
-    "{DIRECCION_SIN_SLA} (Av. Libertador Gral. Bernardo O'Higgins 1072, Maipú) en DEV no tiene cobertura: 'Aún no llegamos a esta dirección' → Continuar → OTP → redirige al Home con 'Despacho sin cobertura'. No sirve para 'Sin horarios disponibles' (STL-041).",
-    "Mobile 390x844: el drawer ocupa la pantalla completa; el ícono ▾ queda en (334,155) 24x24.",
-    "B2C-147 (2026-10-16): carga inicial = POST /mobify/proxy/api/custom/smu-delivery/v1/organizations/<org>/schedule (Janis). Retrasándola con page.route se ve el skeleton: .chakra-skeleton (16 placeholders) con el h1 'Datos de entrega' visible.",
-    "B2C-147: en retiro la tarjeta dice solo 'Retira tu compra en: Unimarc Las Condes', sin dirección/comuna/región (CA5) -> bug B2C-1222 (D-010/M-010).",
-    "B2C-147: el modal de sugeridos se titula '¡Que no se te olviden!' (la HU dice 'No te olvides'); con {USER_AUTH_001} trae 'Imperdibles / Lo que más compro / Mis favoritos'.",
-    "B2C-147: el selector de días puede llegar a 8 días; el viernes se rotula 'Vier' (4 letras) y el resto con 3 ('Sab', 'Dom', 'Lun', 'Mar', 'Mie', 'Jue').",
-    "B2C-147: con Calle Uno 23, La Florida no hay Envío Express (solo ventanas de 3 h a $2.990). {SKU_UNIPAY_001}=661945 no tiene precio Unipay ('Subtotal con Unipay' = 'Subtotal').",
-    "B2C-147: sin cobertura en DEV (Store Locator 'Aún no llegamos a esta dirección'): Pasaje Diez 359, Peñaflor y la tienda de retiro 'Unimarc Los Lagos II'. 'Metropolitana, Las Condes, Las Condes' no tiene sugerencia de Google.",
-    "Invitado con dirección y carro sobre el mínimo: 'Continuar con la entrega' (carro) e 'Ir a pagar' (minicarro, dialog 'Mini carro') abren '¡Hola, ingresa aquí!' sin navegar a /checkout/entrega.",
-    "2026-12-11 (B2C-190 WEB): tercero — alta: CTA «Guardar datos de tercero» → POST smu-otp/v1/.../request {purpose:'recipient', identifier:<correo comprador>} → «Autenticación requerida» (6 dígitos, se envía solo al completar, sin «Continuar») → POST smu-otp/v1/.../recipient. Edición y «Lo recibiré yo»: PATCH shopper-baskets/v2/.../baskets/<id>/shipments/me (c_recipient*), sin OTP. {TERCERO_API_ENDPOINT} guarda ambos separados por « ; ».",
-    "2026-12-11: resumen del tercero en Mis Envíos: «Recibirá mi compra: <Nombre Apellido> / +569 <tel>» + «Editar». Toasts: «Los datos de quien recibirá tu compra se guardaron correctamente.» / «Los datos fueron eliminados correctamente». Errores: «…Error: ME-038» (alta) y «No pudimos actualizar los datos de quién recibirá tu compra…» (ME-039/040).",
-    "2026-12-11: en WebKit (Mobile) page.route NO intercepta las requests del tercero (las hace el service worker de PWA Kit): usar test.use({ serviceWorkers: 'block' }) para simular errores.",
-    "2026-12-11: {SKU_VALID_001} Colun 1 L cuesta $1.350 → {UNIDADES_SOBRE_MINIMO} pasó a 15 para superar $20.000. Cuenta OneClick (vhchirinos+oneclick, «Tony»): tarjetas …6623 (Visa Banco de Chile, = {TARJETA_ONECLICK_001}) y …1122; dirección guardada «Mi Casa — Calle Uno 23». Pago OK → /checkout/confirmation/UN-000006xx («¡Gracias Tony!»).",
-    "2026-12-16 (B2C-147): /schedule responde {outcome, mode, express, currentId, recommendedId, days[{date, available, windows[{id,start,end(UTC),cost,available}]}]}; body vacio (usa el basket). En DEV express: null y todas las ventanas available:true en las 7 direcciones guardadas de {USER_AUTH_001} -> sin data para Express ni ventana sin capacidad.",
-    "2026-12-16: guardar ventana = POST smu-delivery/v1/.../window?siteId=Unimarc {windowId,cost}. Con 503: toast ME-035 (role=status, boton 'Cerrar el aviso') que persiste >50 s; horarios y card vuelven a la ventana confirmada.",
-    "2026-12-16: /schedule abortado -> pantalla ME-034 (kiwis, 'Ups, algo salió mal', 'Volver al inicio', 'Reintentar'); la imagen no tiene nombre accesible: ubicarla con 'main img'. En WebKit bloquear serviceWorkers para que page.route corte la request.",
-    "2026-12-16: Store Locator: la direccion activa sale arriba ('Dirección de despacho') y NO en 'Direcciones guardadas'. «Otra Casa» = Camino La Fuente, Las Condes -> tarjeta 'Camino La Fuente S/N, Las Condes, Metropolitana'. Cambiar de direccion guardada con carro no pidio OTP.",
-    "2026-12-16: {SKU_UNIPAY_001} 661945 muestra $4.750 / $3.167 Unipay, pero Mis Envios no aplica el descuento en 'Subtotal con Unipay' (bugs B2C-1455 Desktop, B2C-1752 Mobile).",
-    "2026-12-17 (B2C-189 009-011): ME-034 tras cambiar la dirección desde Mis Envíos: page.route abort sobre /schedule y /window ({JANIS_API_ENDPOINT}) con serviceWorkers:'block'. Activar el bloqueo DESPUÉS de que aparezca «Algunos productos podrían agotarse» u OTP: en Mobile 'Confirmar' del Store Locator sigue con spinner y consulta /schedule; bloquear antes revierte el cambio en silencio (vuelve a Calle Uno 23 sin OTP).",
-    "2026-12-17: tras Reintentar con la request restablecida Mis Envíos muestra la dirección nueva normalizada por Google ('Avenida Las Condes 14791, Las Condes') con 12:00-15:00 seleccionada. Volver al inicio -> '/'.",
-    "2026-12-17: en Mobile el header logueado puede mostrar solo el avatar (iniciales 'KP') sin 'Hola,': detectar sesión por ausencia de 'Ingresa aquí'.",
-    "2026-12-17: el carro de {USER_AUTH_001} trae a veces 'Salchicha tradicional San Jorge 20 un 1 Kg' (restock de B2C-46) y abre el drawer «Están de vuelta» que deja el footer aria-hidden: cerrar con sf-restock-confirm y vaciar si hay productos ajenos al caso.",
-    "2026-12-17 data: {DIRECCION_MISMA_TIENDA} 'Gral. José Artigas 3250, Ñuñoa' (Google: 'General José Artigas 3250, Santiago') deja 674797 Quix en «Se agotaron» -> no es la misma tienda que Calle Uno 23. {DIRECCION_SIN_SLA} Maipú 1072 SÍ tiene ventanas en DEV. Con retiro Unimarc Las Condes, 674797 se agrega desde la PDP pero el carro lo quita al cargar.",
-    "2026-12-17 (B2C-148 003/006): ME-035 también con abort (bloqueo de DevTools) de POST /window, en despacho y en retiro, Desktop y Mobile; el texto dice 'fecha de entrega' también en retiro. Persiste >10 s y se cierra con la X (.chakra-toast 'Cerrar el aviso'). En Mobile el toast sale arriba.",
-    "2026-12-17: el buscador de tiendas del modal de retiro lista 'Las Condes' (sin 'Unimarc'); la tarjeta de Mis Envíos también. Comparar sin la marca.",
-    "2026-12-24 (B2C-149): DEV ya tiene Envío Express en Las Condes/Providencia (lat -33.405..-33.43, lon -70.555..-70.585; tienda sc469, 'Transportista Despacho Express', /apply shippingType expressDelivery, 1-4 h, $4.990). Con Avenida Cristóbal Colón 4300 (= {DIRECCION_EXPRESS_Y_PROG_CON_COSTO} desde hoy) Mis Envíos muestra 'Envío Express 1-4 h ⚡ $4.990' primero y autoseleccionado, después las ventanas normales $2.990; Despacho = precio Express y Subtotal = carro + Express. No existen Express gratis ni Normal gratis: B2C-149 002/003/004/006/007 siguen Bloqueado Data. Con sesión, al iniciar sesión desde un invitado con otra dirección el sitio pide el OTP de entrega al agregar al carro y aplica esa dirección a la cuenta."
-  ],
-  "history": [],
-  "last_updated": "2026-12-24"
+  {
+   "method": "POST",
+   "url": "/mobify/proxy/api/custom/smu-delivery/v1/organizations/f_ecom_bmkg_dev/window?siteId=Unimarc",
+   "when": "al elegir otro horario (= {JANIS_API_ENDPOINT}, 2a entrada)"
+  }
+ ],
+ "waits": {
+  "cambio_de_fecha": "sin loader; horarios se refrescan al instante con uno aria-pressed",
+  "cambio_de_horario": "spinner ~1 s, skeletons, toast a ~5 s del clic, toast visible ~4,4 s"
+ },
+ "observations": [
+  "Subtotal en despacho = subtotal del carro + costo de la ventana ($2.990 en todas las ventanas al 2026-10-13); en retiro no hay línea Despacho.",
+  "Tras volver a la dirección guardada, el Store Locator del header muestra la etiqueta ('Casa') en vez de la calle.",
+  "Cuenta {USER_AUTH_001} (alias vhchirinos+comprador) tiene direcciones guardadas Casa (Calle Uno 23, La Florida), Otra Casa, Camino La Fuente 1589 y 'Sin cobertura'.",
+  "Retiro: al elegir otro horario NO hay loader (.chakra-spinner ni skeleton); los botones de horario solo pasan a disabled un instante y el toast sale a ~1,8 s. En despacho sí hay spinner. Bugs B2C-1200 (Desktop) y B2C-1201 (Mobile), 2026-10-13.",
+  "Vigilar loader y toast en paralelo: una espera del loader en serie (8 s) deja pasar el toast de retiro (~4 s). Esperar networkidle antes de clicar el horario: con /schedule en vuelo el render tardío pisa la selección.",
+  "Subtotal en /checkout/entrega: el monto comparte contenedor con el p \"Subtotal\" pero no es su hermano directo (hay un nodo en medio): buscar el p /^\\$[\\d.]+$/ dentro del padre.",
+  "Modal de método de entrega, Retiro en tienda: el buscador no encuentra \"Unimarc Las Condes\" (nombre completo); buscar \"Las Condes\" y clicar el texto exacto.",
+  "Mobile 390x844: el saludo de sesión no se ve como texto; está en el nombre accesible del botón avatar (\"Hola, <nombre>\") -> HeaderFull.saludo.",
+  "B2C-189 (2026-10-14): cambiar a una dirección nueva desde el ícono ▾ (sugerencia → Continuar con detalles → Agregar dirección → 'Algunos productos podrían agotarse' → OTP) cierra el drawer, hay spinner, el header pasa a la nueva dirección pero la tarjeta de Mis Envíos sigue mostrando la anterior, incluso recargando.",
+  "{DIRECCION_OTRA_TIENDA} = 'A. Las Conder 14791, Lo Barnechea' (typo): Google sugiere 'Avenida Las Condes 14791 … Lo Barnechea' y la guarda como 'Avenida Las Condes 14791, Las Condes'.",
+  "{DIRECCION_SIN_SLA} (Av. Libertador Gral. Bernardo O'Higgins 1072, Maipú) en DEV no tiene cobertura: 'Aún no llegamos a esta dirección' → Continuar → OTP → redirige al Home con 'Despacho sin cobertura'. No sirve para 'Sin horarios disponibles' (STL-041).",
+  "Mobile 390x844: el drawer ocupa la pantalla completa; el ícono ▾ queda en (334,155) 24x24.",
+  "B2C-147 (2026-10-16): carga inicial = POST /mobify/proxy/api/custom/smu-delivery/v1/organizations/<org>/schedule (Janis). Retrasándola con page.route se ve el skeleton: .chakra-skeleton (16 placeholders) con el h1 'Datos de entrega' visible.",
+  "B2C-147: en retiro la tarjeta dice solo 'Retira tu compra en: Unimarc Las Condes', sin dirección/comuna/región (CA5) -> bug B2C-1222 (D-010/M-010).",
+  "B2C-147: el modal de sugeridos se titula '¡Que no se te olviden!' (la HU dice 'No te olvides'); con {USER_AUTH_001} trae 'Imperdibles / Lo que más compro / Mis favoritos'.",
+  "B2C-147: el selector de días puede llegar a 8 días; el viernes se rotula 'Vier' (4 letras) y el resto con 3 ('Sab', 'Dom', 'Lun', 'Mar', 'Mie', 'Jue').",
+  "B2C-147: con Calle Uno 23, La Florida no hay Envío Express (solo ventanas de 3 h a $2.990). {SKU_UNIPAY_001}=661945 no tiene precio Unipay ('Subtotal con Unipay' = 'Subtotal').",
+  "B2C-147: sin cobertura en DEV (Store Locator 'Aún no llegamos a esta dirección'): Pasaje Diez 359, Peñaflor y la tienda de retiro 'Unimarc Los Lagos II'. 'Metropolitana, Las Condes, Las Condes' no tiene sugerencia de Google.",
+  "Invitado con dirección y carro sobre el mínimo: 'Continuar con la entrega' (carro) e 'Ir a pagar' (minicarro, dialog 'Mini carro') abren '¡Hola, ingresa aquí!' sin navegar a /checkout/entrega.",
+  "2026-12-11 (B2C-190 WEB): tercero — alta: CTA «Guardar datos de tercero» → POST smu-otp/v1/.../request {purpose:'recipient', identifier:<correo comprador>} → «Autenticación requerida» (6 dígitos, se envía solo al completar, sin «Continuar») → POST smu-otp/v1/.../recipient. Edición y «Lo recibiré yo»: PATCH shopper-baskets/v2/.../baskets/<id>/shipments/me (c_recipient*), sin OTP. {TERCERO_API_ENDPOINT} guarda ambos separados por « ; ».",
+  "2026-12-11: resumen del tercero en Mis Envíos: «Recibirá mi compra: <Nombre Apellido> / +569 <tel>» + «Editar». Toasts: «Los datos de quien recibirá tu compra se guardaron correctamente.» / «Los datos fueron eliminados correctamente». Errores: «…Error: ME-038» (alta) y «No pudimos actualizar los datos de quién recibirá tu compra…» (ME-039/040).",
+  "2026-12-11: en WebKit (Mobile) page.route NO intercepta las requests del tercero (las hace el service worker de PWA Kit): usar test.use({ serviceWorkers: 'block' }) para simular errores.",
+  "2026-12-11: {SKU_VALID_001} Colun 1 L cuesta $1.350 → {UNIDADES_SOBRE_MINIMO} pasó a 15 para superar $20.000. Cuenta OneClick (vhchirinos+oneclick, «Tony»): tarjetas …6623 (Visa Banco de Chile, = {TARJETA_ONECLICK_001}) y …1122; dirección guardada «Mi Casa — Calle Uno 23». Pago OK → /checkout/confirmation/UN-000006xx («¡Gracias Tony!»).",
+  "2026-12-16 (B2C-147): /schedule responde {outcome, mode, express, currentId, recommendedId, days[{date, available, windows[{id,start,end(UTC),cost,available}]}]}; body vacio (usa el basket). En DEV express: null y todas las ventanas available:true en las 7 direcciones guardadas de {USER_AUTH_001} -> sin data para Express ni ventana sin capacidad.",
+  "2026-12-16: guardar ventana = POST smu-delivery/v1/.../window?siteId=Unimarc {windowId,cost}. Con 503: toast ME-035 (role=status, boton 'Cerrar el aviso') que persiste >50 s; horarios y card vuelven a la ventana confirmada.",
+  "2026-12-16: /schedule abortado -> pantalla ME-034 (kiwis, 'Ups, algo salió mal', 'Volver al inicio', 'Reintentar'); la imagen no tiene nombre accesible: ubicarla con 'main img'. En WebKit bloquear serviceWorkers para que page.route corte la request.",
+  "2026-12-16: Store Locator: la direccion activa sale arriba ('Dirección de despacho') y NO en 'Direcciones guardadas'. «Otra Casa» = Camino La Fuente, Las Condes -> tarjeta 'Camino La Fuente S/N, Las Condes, Metropolitana'. Cambiar de direccion guardada con carro no pidio OTP.",
+  "2026-12-16: {SKU_UNIPAY_001} 661945 muestra $4.750 / $3.167 Unipay, pero Mis Envios no aplica el descuento en 'Subtotal con Unipay' (bugs B2C-1455 Desktop, B2C-1752 Mobile).",
+  "2026-12-17 (B2C-189 009-011): ME-034 tras cambiar la dirección desde Mis Envíos: page.route abort sobre /schedule y /window ({JANIS_API_ENDPOINT}) con serviceWorkers:'block'. Activar el bloqueo DESPUÉS de que aparezca «Algunos productos podrían agotarse» u OTP: en Mobile 'Confirmar' del Store Locator sigue con spinner y consulta /schedule; bloquear antes revierte el cambio en silencio (vuelve a Calle Uno 23 sin OTP).",
+  "2026-12-17: tras Reintentar con la request restablecida Mis Envíos muestra la dirección nueva normalizada por Google ('Avenida Las Condes 14791, Las Condes') con 12:00-15:00 seleccionada. Volver al inicio -> '/'.",
+  "2026-12-17: en Mobile el header logueado puede mostrar solo el avatar (iniciales 'KP') sin 'Hola,': detectar sesión por ausencia de 'Ingresa aquí'.",
+  "2026-12-17: el carro de {USER_AUTH_001} trae a veces 'Salchicha tradicional San Jorge 20 un 1 Kg' (restock de B2C-46) y abre el drawer «Están de vuelta» que deja el footer aria-hidden: cerrar con sf-restock-confirm y vaciar si hay productos ajenos al caso.",
+  "2026-12-17 data: {DIRECCION_MISMA_TIENDA} 'Gral. José Artigas 3250, Ñuñoa' (Google: 'General José Artigas 3250, Santiago') deja 674797 Quix en «Se agotaron» -> no es la misma tienda que Calle Uno 23. {DIRECCION_SIN_SLA} Maipú 1072 SÍ tiene ventanas en DEV. Con retiro Unimarc Las Condes, 674797 se agrega desde la PDP pero el carro lo quita al cargar.",
+  "2026-12-17 (B2C-148 003/006): ME-035 también con abort (bloqueo de DevTools) de POST /window, en despacho y en retiro, Desktop y Mobile; el texto dice 'fecha de entrega' también en retiro. Persiste >10 s y se cierra con la X (.chakra-toast 'Cerrar el aviso'). En Mobile el toast sale arriba.",
+  "2026-12-17: el buscador de tiendas del modal de retiro lista 'Las Condes' (sin 'Unimarc'); la tarjeta de Mis Envíos también. Comparar sin la marca.",
+  "2026-12-24 (B2C-149): DEV ya tiene Envío Express en Las Condes/Providencia (lat -33.405..-33.43, lon -70.555..-70.585; tienda sc469, 'Transportista Despacho Express', /apply shippingType expressDelivery, 1-4 h, $4.990). Con Avenida Cristóbal Colón 4300 (= {DIRECCION_EXPRESS_Y_PROG_CON_COSTO} desde hoy) Mis Envíos muestra 'Envío Express 1-4 h ⚡ $4.990' primero y autoseleccionado, después las ventanas normales $2.990; Despacho = precio Express y Subtotal = carro + Express. No existen Express gratis ni Normal gratis: B2C-149 002/003/004/006/007 siguen Bloqueado Data. Con sesión, al iniciar sesión desde un invitado con otra dirección el sitio pide el OTP de entrega al agregar al carro y aplica esa dirección a la cuenta.",
+  "2026-12-29: la cuenta vhchirinos+comprador puede venir con retiro activo (lo dejan otras corridas): el modal de Mis envíos abre en la pestaña Retiro; tocar «Despacho a domicilio» antes de agregar una dirección. Al abrir /cart puede aparecer el panel «Están de vuelta» (CarroPage.goto lo cierra con «Entendido»)."
+ ],
+ "history": [],
+ "last_updated": "2026-12-29"
 }

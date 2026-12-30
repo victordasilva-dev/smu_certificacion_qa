@@ -24,8 +24,22 @@ export class CarroPage extends BasePage {
   async goto(): Promise<this> {
     await super.goto();
     await this.cookies.aceptarSiAparece();
+    await this.cerrarEstanDeVuelta();
     await this.waitUntilReady();
     return this;
+  }
+
+  /**
+   * Panel «Están de vuelta» (productos que volvieron a estar disponibles): con él abierto el resto de
+   * la página queda aria-hidden y el footer no se ve. No es lo que validan los casos que abren el
+   * carro de paso, así que se cierra con «Entendido» si aparece.
+   */
+  async cerrarEstanDeVuelta(): Promise<void> {
+    const panel = this.page.getByRole('dialog').filter({ hasText: /est[áa]n de vuelta/i });
+    if (await panel.waitFor({ state: 'visible', timeout: 4000 }).then(() => true).catch(() => false)) {
+      await panel.getByRole('button', { name: /^entendido$/i }).click();
+      await panel.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+    }
   }
 
   // --- Carro con productos (B2C-148) --------------------------------------------------------

@@ -47,6 +47,20 @@ async function plpPorUrl(screen: Screen, device: any, bundleId: string, p: Plata
   return plp;
 }
 
+/**
+ * Espera a que la cabecera de la PLP se asiente: el banner principal se pinta tarde (de 2 a más de
+ * 10 s) y empuja el título de y≈264 a y≈631. Devuelve cuando aparece el banner o tras `maxMs`.
+ */
+async function cabeceraEstable(screen: Screen, plp: ListadoScreen, maxMs = 20000): Promise<void> {
+  const fin = Date.now() + maxMs;
+  while (Date.now() < fin) {
+    const titulo = await plp.titulo();
+    const y = (await nodosPlp(screen)).find((x) => x.label === titulo)?.y ?? 0;
+    if (y > 500 || (await bannerSobreTitulo(y)).hay) return;
+    await pausa(2000);
+  }
+}
+
 /** Orden de las subcategorías según la API de categorías del storefront (la URL declarada). */
 async function hijasSegunElCatalogo(url: string): Promise<string[]> {
   const id = idDe(url);
@@ -107,6 +121,7 @@ test.describe(`B2C-35 — PLP N2/N3 en la app (${PLATAFORMA})`, () => {
     const cp = 'TC-B2C35-APP-004';
     const url = dato(testData, 'CATEGORY_N2_URL');
     const plp = await plpPorUrl(screen, device, bundleId!, p, url);
+    await cabeceraEstable(screen, plp); // el banner principal carga diferido y empuja el título
     await plp.capturarEvidencia(cp, 3, 'PLP N2');
     const n = await nodosPlp(screen);
     const y = (re: RegExp) => n.filter((x) => re.test(x.label)).sort((a, b) => a.y - b.y)[0]?.y ?? null;
@@ -781,6 +796,135 @@ test.describe(`B2C-35 — Grid de banners y monetización (${PLATAFORMA})`, () =
     test.info().annotations.push({ type: 'monetizados', description: `configurados 5 banners (1 top + 4 middle); mostrados: ${total} (arriba del título ${arriba.hay ? 1 : 0}, dentro de la grilla ${r.bloques.length}).` });
     expect(arriba.hay, 'uno al inicio').toBe(true);
     expect(r.bloques.length, 'tres dentro de la grilla').toBe(3);
+    await plp.capturarEvidencia(cp);
+  });
+
+  // ─── SP2 2026-12-28: filas nuevas 028–034 ───────────────────────────────────────────────────
+
+  /** Título, y del título y de «Filtros» de la PLP abierta (layout del Pixel 4: buscador hasta y≈242). */
+  async function cabecera(screen: Screen, plp: ListadoScreen) {
+    await cabeceraEstable(screen, plp);
+    const titulo = await plp.titulo();
+    const n = await nodosPlp(screen);
+    const y = (re: RegExp) => n.filter((x) => re.test(x.label)).sort((a, b) => a.y - b.y)[0]?.y ?? null;
+    return { titulo, n, yTitulo: y(new RegExp(`^${titulo}$`)), yFiltros: y(/^Abrir filtros y ordenamiento$/) };
+  }
+
+  test(`TC-B2C35-APP-028 · La píldora "Todo" de la PLP N2 vuelve a la PLP N1 padre [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+    const cp = 'TC-B2C35-APP-028';
+    const n1 = dato(testData, 'CATEGORY_N1_URL');
+    const plp = await plpPorUrl(screen, device, bundleId!, p, dato(testData, 'CATEGORY_N2_URL'));
+    const tituloN2 = await plp.titulo();
+    const ps = (await pildoras(screen)).map((x) => x.label);
+    await plp.capturarEvidencia(cp, 3, `PLP N2 ${tituloN2}`);
+    expect(ps[0], 'la primera píldora es "Todo"').toMatch(/^tod(o|as)$/i);
+    await tol(() => screen.getByText(/^Tod(o|as)$/).first().tap());
+    await pausa(5000);
+    const tituloTras = await plp.titulo();
+    await plp.capturarEvidencia(cp, 4, `tras tocar «${ps[0]}»: ${tituloTras}`);
+    const nombreN1 = idDe(n1).split('_').pop()!.replace(/-/g, ' ');
+    test.info().annotations.push({ type: 'todo', description: `N2 «${tituloN2}» píldoras ${ps.join(' / ')}; tras «${ps[0]}»: «${tituloTras}» (N1 esperada: ${nombreN1})` });
+    expect(tituloTras, `"Todo" lleva a la PLP N1 padre (${nombreN1})`).toMatch(new RegExp(`^${nombreN1}$`, 'i'));
+    await plp.capturarEvidencia(cp);
+  });
+
+  test(`TC-B2C35-APP-029 · Una PLP con 50 productos o menos no activa el scroll infinito [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+    const cp = 'TC-B2C35-APP-029';
+    const url = dato(testData, 'PLP_URL_HASTA_50');
+    const plp = await plpPorUrl(screen, device, bundleId!, p, url);
+    const total = Number(/(\d+)/.exec(await tol(() => plp.cantidad.getText()))?.[1] ?? NaN);
+    await plp.capturarEvidencia(cp, 3, `PLP con ${total} productos`);
+    if (!(total >= 1 && total <= 50)) throw new Error(`PRECONDICION_NO_DISPONIBLE: ${url} tiene ${total} productos (la fila pide entre 1 y 50)`);
+    const vistas = await recorrerGrilla(screen);
+    await plp.capturarEvidencia(cp, 4, 'final del listado');
+    // Sigue haciendo scroll al final: no deben aparecer productos nuevos ni quedar un «Cargando».
+    for (let i = 0; i < 3; i++) { await disp.deslizarFijo(540, 1800, 540, 700, 350, { base: [1080, 2280] }); await pausa(1500); }
+    const despues = new Set([...vistas.keys(), ...(await tarjetas(screen)).map((t) => t.sku)]);
+    const cargando = (await nodosPlp(screen)).filter((x) => /cargando|loading/i.test(x.label)).map((x) => x.label);
+    await plp.capturarEvidencia(cp, 5, 'tras seguir haciendo scroll');
+    test.info().annotations.push({ type: 'grilla', description: `título: ${total}; tarjetas vistas: ${vistas.size}; tras seguir: ${despues.size}; indicador: ${cargando.join(', ') || 'ninguno'}` });
+    expect(vistas.size, 'la PLP lista todos los productos del título').toBe(total);
+    expect(despues.size, 'no se agregan productos al seguir haciendo scroll').toBe(total);
+    expect(cargando, 'no queda un indicador de carga').toEqual([]);
+    await plp.capturarEvidencia(cp);
+  });
+
+  test(`TC-B2C35-APP-030 · Sin método de entrega la PLP muestra la disponibilidad general del catálogo [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+    const cp = 'TC-B2C35-APP-030';
+    const tabs = await arrancarInvitado(screen, device, bundleId!, p);
+    await tol(() => expect(screen.getByText(/elige una forma de entrega/i).first(), 'precondición: sin método de entrega').toBeVisible({ timeout: 30000 }));
+    await tabs.capturarEvidencia(cp, 0, 'app sin método de entrega');
+    const plp = await plpPorUrl(screen, device, bundleId!, p, dato(testData, 'CATEGORY_N2_URL'), false);
+    const total = Number(/(\d+)/.exec(await tol(() => plp.cantidad.getText()))?.[1] ?? NaN);
+    const vistas = [...(await recorrerGrilla(screen)).values()];
+    await plp.capturarEvidencia(cp, 3, 'PLP sin método de entrega');
+    const sinAgregar = vistas.filter((t) => !t.agregar).map((t) => `${t.sku} [${t.textos.filter((x) => /pronto|similares/i.test(x)).join(', ')}]`);
+    test.info().annotations.push({ type: 'disponibilidad', description: `título: ${total}; tarjetas: ${vistas.length}; sin «Agregar»: ${sinAgregar.join(' | ') || 'ninguna'}` });
+    expect(vistas.length, 'se listan los productos de la categoría').toBe(total);
+    // Disponibilidad general: el catálogo tiene stock de todos (lista smu-inventory-cl); ninguno se marca sin stock por tienda.
+    expect(sinAgregar, 'ningún producto se muestra sin stock por tienda').toEqual([]);
+    await plp.capturarEvidencia(cp);
+  });
+
+  test(`TC-B2C35-APP-031 · Con Despacho a domicilio la PLP muestra la disponibilidad de la tienda asignada [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+    const cp = 'TC-B2C35-APP-031';
+    test.setTimeout(900000);
+    const sku = dato(testData, 'SKU_SIN_STOCK_DESPACHO');
+    await invitadoConDireccion(screen, device, bundleId!, p, dato(testData, 'DIRECCION_DESPACHO_001'));
+    const plp = await plpPorUrl(screen, device, bundleId!, p, dato(testData, 'CATEGORY_N2_URL'), false);
+    await plp.capturarEvidencia(cp, 3, 'PLP con despacho a Calle Uno 23');
+    const vistas = await recorrerGrilla(screen);
+    const t = vistas.get(sku);
+    if (!t) throw new Error(`PRECONDICION_NO_DISPONIBLE: ${sku} no aparece en la PLP (${vistas.size} tarjetas)`);
+    // Volver a la tarjeta para la captura.
+    await alInicio(screen);
+    for (let i = 0; i < 20 && !(await screen.getByTestId(`product-${sku}`).isVisible().catch(() => false)); i++) { await disp.deslizarFijo(540, 1800, 540, 1100, 350, { base: [1080, 2280] }); await pausa(900); }
+    await plp.capturarEvidencia(cp, 4, `tarjeta de ${sku}`);
+    test.info().annotations.push({ type: 'tarjeta', description: `${sku}: ${t.textos.join(' | ')}; Agregar=${t.agregar}` });
+    expect(t.textos.some((x) => /pronto disponible/i.test(x)), `${sku} muestra "Pronto disponible"`).toBe(true);
+    expect(t.agregar, `${sku} no muestra "Agregar"`).toBe(false);
+    expect(t.textos.some((x) => /ver similares/i.test(x)), `${sku} muestra "Ver similares"`).toBe(true);
+    await plp.capturarEvidencia(cp);
+  });
+
+  test(`TC-B2C35-APP-032 · Sin banner principal configurado no se muestra ni deja espacio vacío [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+    const cp = 'TC-B2C35-APP-032';
+    const plp = await plpPorUrl(screen, device, bundleId!, p, dato(testData, 'CATEGORY_N2_URL'));
+    const { titulo, yTitulo } = await cabecera(screen, plp);
+    const medida = await bannerSobreTitulo(yTitulo ?? 0);
+    await plp.capturarEvidencia(cp, 3, `PLP ${titulo}`);
+    test.info().annotations.push({ type: 'cabecera', description: `título «${titulo}» en y=${yTitulo}; franja sobre el título con imagen: ${(medida.proporcion * 100).toFixed(0)}%` });
+    expect(medida.hay, 'no se muestra banner principal').toBe(false);
+    // Sin banner el título queda pegado a la cabecera (buscador hasta y≈242; con banner baja a y>600).
+    expect(yTitulo!, 'el título aparece directamente, sin espacio vacío').toBeLessThan(340);
+    await plp.capturarEvidencia(cp);
+  });
+
+  test(`TC-B2C35-APP-033 · Sin banner circular asignado el componente no se muestra [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+    const cp = 'TC-B2C35-APP-033';
+    const plp = await plpPorUrl(screen, device, bundleId!, p, dato(testData, 'CATEGORY_N2_URL'));
+    const { titulo, n, yTitulo, yFiltros } = await cabecera(screen, plp);
+    await plp.capturarEvidencia(cp, 3, `PLP ${titulo}`);
+    const enPildoras = new Set((await pildoras(screen)).map((x) => x.label));
+    const circular = n.filter((x) => /banner-circular/i.test(x.id) || (x.y > (yTitulo ?? 0) + 20 && x.y < (yFiltros ?? 0) - 20 && x.label && x.label !== titulo && !/productos$/.test(x.label) && !enPildoras.has(x.label)));
+    test.info().annotations.push({ type: 'bajo el título', description: `título y=${yTitulo}, Filtros y=${yFiltros}; nodos entre ambos: ${circular.map((x) => x.label || x.id).join(', ') || 'ninguno'}` });
+    expect(circular.map((x) => x.label || x.id), 'no hay banner circular bajo el título').toEqual([]);
+    expect(yFiltros! - yTitulo!, 'Filtros sigue al título sin espacio vacío').toBeLessThan(200);
+    await plp.capturarEvidencia(cp);
+  });
+
+  test(`TC-B2C35-APP-034 · Sin grid de banners asignado el componente no se muestra [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+    const cp = 'TC-B2C35-APP-034';
+    const plp = await plpPorUrl(screen, device, bundleId!, p, dato(testData, 'CATEGORY_N2_URL'));
+    const { titulo, n, yTitulo } = await cabecera(screen, plp);
+    const medida = await bannerSobreTitulo(yTitulo ?? 0);
+    await plp.capturarEvidencia(cp, 3, `PLP ${titulo}`);
+    const grid = n.filter((x) => /grid-banner/i.test(x.id) || (x.y > 242 && x.y < (yTitulo ?? 0) && x.label));
+    // Lo que hay sobre el título: el banner principal (si la categoría lo tiene) ocupa hasta ~380 px; un grid 4x1 sería otra fila de imágenes encima.
+    const alturaSobreTitulo = (yTitulo ?? 0) - 242;
+    test.info().annotations.push({ type: 'sobre el título', description: `título y=${yTitulo}; franja con imagen ${(medida.proporcion * 100).toFixed(0)}% (banner principal=${medida.hay}); nodos sobre el título: ${grid.map((x) => x.label || x.id).join(', ') || 'ninguno'}; alto sobre el título ${alturaSobreTitulo}px` });
+    expect(grid.map((x) => x.label || x.id), 'no hay grid de banners sobre el título').toEqual([]);
+    expect(alturaSobreTitulo, 'sin otro bloque ni espacio vacío sobre el título (solo el banner principal, si lo hay)').toBeLessThan(medida.hay ? 420 : 100);
     await plp.capturarEvidencia(cp);
   });
 });

@@ -30,7 +30,7 @@ export interface Cuadro {
 const DIR = '/data/local/tmp/qa-splash';
 
 function adb(serial: string | undefined, args: string[], opts: { maxBuffer?: number } = {}): Buffer {
-  return execFileSync('adb', [...(serial ? ['-s', serial] : []), ...args], { maxBuffer: opts.maxBuffer ?? 64e6 });
+  return execFileSync('adb', [...(serial ? ['-s', serial] : []), ...args], { maxBuffer: opts.maxBuffer ?? 64e6, windowsHide: true });
 }
 
 /** Escala de animaciones del sistema (1 = normal, 0 = desactivadas). */

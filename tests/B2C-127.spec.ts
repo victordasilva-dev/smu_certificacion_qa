@@ -10,6 +10,7 @@ import { LoginModal } from './pages/LoginModal';
 import { AgotarseModal } from './pages/AgotarseModal';
 import { LoadedTestData } from './support/testData';
 import { esperarOtp, marcaOtp } from './support/otp';
+import { exigir, exigirVisible } from './support/precondicion';
 
 function cp(id: string, form: 'D' | 'M') { return `TC-B2C127-${form}-${id}`; }
 function parte(direccion: string) {
@@ -27,13 +28,19 @@ async function abrir(page: Page) {
   return { home, modal };
 }
 
-async function elegirDireccion(page: Page, modal: MetodoEntregaModal, data: LoadedTestData) {
+async function elegirDireccion(page: Page, modal: MetodoEntregaModal, data: LoadedTestData, esperarSinHorarios = true) {
   const direccion = token(data, 'DIRECCION_SIN_SLA')!;
   await modal.elegirSugerencia(direccion, parte(direccion));
-  await modal.confirmacionPin.getByRole('button', { name: /continuar con detalles de la direcci[oó]n/i }).click();
-  await modal.confirmacionPin.getByRole('button', { name: /^agregar direcci[oó]n$/i }).click();
+  // Con una dirección que Google resuelve exacta (Blanco 199, Valparaíso) no hay paso de PIN: va directo a «Detalles».
+  const agregar = modal.confirmacionPin.getByRole('button', { name: /^agregar direcci[oó]n$/i });
+  const continuar = modal.confirmacionPin.getByRole('button', { name: /continuar con detalles de la direcci[oó]n/i });
+  await continuar.or(agregar).first().waitFor({ state: 'visible', timeout: 30000 });
+  if (await continuar.isVisible()) await continuar.click();
+  await agregar.click();
   const sinHorarios = page.getByRole('dialog').filter({ hasText: /por ahora no hay horarios disponibles/i }).locator('visible=true').first();
-  await expect(sinHorarios, 'modal «Por ahora no hay horarios disponibles»').toBeVisible({ timeout: 45000 });
+  // Precondición, no resultado: si la dirección tiene horarios en el ambiente, el caso no se puede probar (Bloqueado Data).
+  // Con carro, antes aparece «Algunos productos podrían agotarse»: ese caso espera el modal después (004).
+  if (esperarSinHorarios) await exigirVisible(sinHorarios, `{DIRECCION_SIN_SLA} (${direccion}) tiene horarios en el ambiente: no aparece el modal «Por ahora no hay horarios disponibles»`, 45000);
   return sinHorarios;
 }
 
@@ -97,7 +104,7 @@ test.describe('B2C-127 — Sin horarios disponibles por dirección', () => {
         await pdp.agregarVisible.click();
         await expect(pdp.header.miniCarrito).toHaveAttribute('aria-label', /\b1\b/, { timeout: 20000 });
         const { modal: cambio } = await abrir(page);
-        await elegirDireccion(page, cambio, testData);
+        await elegirDireccion(page, cambio, testData, false);
         const agotarse = new AgotarseModal(page);
         await expect(agotarse.root, 'modal «Algunos productos podrían agotarse»').toBeVisible({ timeout: 30000 });
         await agotarse.botonSi.click();
@@ -108,22 +115,32 @@ test.describe('B2C-127 — Sin horarios disponibles por dirección', () => {
         await new PaginaHabilitada(page).capturarEvidencia(cp('004', form));
       });
 
+      // El service worker de la PWA atiende las peticiones de la página: sin bloquearlo, page.route no las ve.
+      test.describe(() => { test.use({ serviceWorkers: 'block' });
       test(`${cp('005', form)} · Error al guardar muestra toast y conserva dirección previa [Guest] (${form === 'D' ? 'Desktop' : 'Mobile'})`, async ({ page, testData }) => {
         const { modal } = await abrir(page);
         const casa = token(testData, 'DIRECCION_DESPACHO_001')!;
         await modal.fijarDireccionComoInvitado(casa, parte(casa));
         const endpoint = token(testData, 'SETEO_ENTREGA_API_ENDPOINT')!;
-        const matcher = new RegExp(endpoint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/^\*:\/\//, 'https?://').replace(/\*/g, '.*'));
-        await page.route(matcher, (route) => route.abort());
+        // '*://host/…/organizations/*/apply*' → cada '*' es comodín; el resto, literal.
+        const matcher = new RegExp('^' + endpoint.replace(/^\*:\/\//, '\u0000').split('*')
+          .map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*').replace('\u0000', 'https?://'));
         const { modal: siguiente } = await abrir(page);
         const sinHorarios = await elegirDireccion(page, siguiente, testData);
+        // Falla solo el guardado que dispara «Continuar con esta dirección» (paso 7), no la validación previa.
+        let abortadas = 0;
+        await page.route(matcher, (route) => { abortadas++; return route.abort(); });
         await sinHorarios.getByRole('button', { name: /^continuar con esta direcci[oó]n$/i }).click();
+        // Si el guardado no pasa por el endpoint declarado, el error no se pudo forzar: no es un veredicto del producto.
+        for (let i = 0; i < 30 && abortadas === 0; i++) await page.waitForTimeout(500);
+        exigir(abortadas > 0, `el guardado no pasó por {SETEO_ENTREGA_API_ENDPOINT} (${endpoint}): no se pudo forzar el error`);
         const toast = page.getByText(/no pudimos guardar tu direcci[oó]n/i).locator('visible=true').first();
         await expect(toast, 'toast de error al guardar').toBeVisible({ timeout: 30000 });
         await expect(page.getByRole('button', { name: /^close$|^cerrar$/i }).locator('visible=true').first()).toBeVisible();
         await expect((await new PaginaHabilitada(page).goto()).header.storeLocator).toContainText(casa.split(',')[0], { timeout: 20000 });
         await page.unroute(matcher);
         await new PaginaHabilitada(page).capturarEvidencia(cp('005', form));
+      });
       });
 
       test(`${cp('006', form)} · Cambiar método vuelve al selector de entrega [Guest] (${form === 'D' ? 'Desktop' : 'Mobile'})`, async ({ page, testData }) => {
@@ -139,8 +156,13 @@ test.describe('B2C-127 — Sin horarios disponibles por dirección', () => {
         const home = await new PaginaHabilitada(page).goto();
         await login(page, testData);
         const pdp = await new PDPPage(page).abrir(token(testData, 'SKU_VALID_001')!);
-        await pdp.agregarVisible.click();
-        await expect(pdp.cantidadEnCarro).toBeVisible({ timeout: 20000 });
+        // Precondición «el carro contiene {SKU_VALID_001}»: la cuenta es compartida y puede tenerlo ya;
+        // en ese caso no se agrega (el «Agregar» visible sería el de un producto del carrusel).
+        await page.waitForTimeout(2000);
+        if (!(await pdp.cantidadEnCarro.isVisible().catch(() => false))) {
+          await pdp.agregarVisible.click();
+          await expect(pdp.cantidadEnCarro).toBeVisible({ timeout: 20000 });
+        }
         const carro = await new CarroPage(page).goto();
         await carro.continuarConLaEntrega();
         const entrega = new DatosEntregaPage(page);
@@ -149,14 +171,39 @@ test.describe('B2C-127 — Sin horarios disponibles por dirección', () => {
         const modal = await new MetodoEntregaModal(page).esperarAbierto();
         const desde = marcaOtp();
         const direccion = token(testData, 'DIRECCION_SIN_SLA')!;
+        // El modal abre en la pestaña del método activo: si la cuenta venía con retiro, se pasa a Despacho.
+        await modal.tabDespachoDomicilio.click();
         await modal.agregarDireccion(direccion, parte(direccion));
         const autenticacion = modal.modalOtp;
         if (await autenticacion.isVisible().catch(() => false)) {
           await new LoginModal(page).escribirCodigo(await esperarOtp(correo(testData), desde, { digitos: 6 }));
           await expect(autenticacion).toBeHidden({ timeout: 30000 });
         }
+        // CA5: «mismo flujo CA2/CA4»: primero el modal «Por ahora no hay horarios disponibles»; se continúa con la
+        // dirección (CA2) y Mis envíos debe quedar en su pantalla dedicada «Sin horarios disponibles».
+        const modalSla = page.getByRole('dialog').filter({ hasText: /por ahora no hay horarios disponibles/i }).locator('visible=true').first();
+        if (await modalSla.waitFor({ state: 'visible', timeout: 30000 }).then(() => true).catch(() => false)) {
+          await new DatosEntregaPage(page).capturarEvidencia(cp('007', form), 6, 'modal sin horarios tras validar OTP');
+          test.info().annotations.push({ type: 'flujo', description: 'Tras el OTP apareció el modal «Por ahora no hay horarios disponibles»; se tocó «Continuar con esta dirección» (CA2, como indica CA5).' });
+          await modalSla.getByRole('button', { name: /^continuar con esta direcci[oó]n$/i }).click();
+          await modalSla.waitFor({ state: 'hidden', timeout: 30000 }).catch(() => {});
+          // Con productos que cambian de tienda aparece «Algunos productos podrían agotarse» (B2C-122).
+          const agotarse = new AgotarseModal(page);
+          if (await agotarse.root.waitFor({ state: 'visible', timeout: 30000 }).then(() => true).catch(() => false)) {
+            await new DatosEntregaPage(page).capturarEvidencia(cp('007', form), 7, 'agotarse después del modal sin horarios');
+            test.info().annotations.push({ type: 'orden', description: '«Algunos productos podrían agotarse» apareció DESPUÉS de «Continuar con esta dirección» del modal sin horarios.' });
+            const desde2 = marcaOtp();
+            await agotarse.botonSi.click();
+            // Confirmar el cambio vuelve a pedir «Autenticación requerida» (segundo OTP).
+            if (await autenticacion.waitFor({ state: 'visible', timeout: 20000 }).then(() => true).catch(() => false)) {
+              await new LoginModal(page).escribirCodigo(await esperarOtp(correo(testData), desde2, { digitos: 6 }));
+              await expect(autenticacion).toBeHidden({ timeout: 30000 });
+            }
+          }
+        }
         const sinHorarios = page.getByText(/sin horarios disponibles/i).locator('visible=true').first();
         await expect(sinHorarios, 'Mis Envíos en estado Sin horarios disponibles').toBeVisible({ timeout: 45000 });
+        await expect(page, 'permanece en Mis envíos').not.toHaveURL(/\/(\?|$)/);
         await expect(page.getByRole('button', { name: /cambiar direcci[oó]n/i })).toBeVisible();
         await expect(page.getByRole('button', { name: /cambiar m[eé]todo de entrega/i })).toBeVisible();
         await new DatosEntregaPage(page).capturarEvidencia(cp('007', form));

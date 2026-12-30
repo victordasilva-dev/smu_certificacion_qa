@@ -28,6 +28,19 @@ export class ListadoScreen extends BaseScreen {
     return this.screen.getByTestId(`product-${sku}`);
   }
 
+  /** Label completo de la tarjeta de un SKU ("25%, $8.392, ($4.662 x Kg), Antes: $11.190, Marca | Nombre, 1.8 kg"). */
+  async etiquetaTarjeta(sku: string): Promise<string> {
+    let label = '';
+    const walk = (n: any, dentro: boolean) => {
+      const id = n.identifier ?? n.resourceId ?? '';
+      const en = dentro || id === `product-${sku}`;
+      if (en && !label && /\$\d/.test(n.label ?? '')) label = n.label;
+      for (const c of n.children ?? []) walk(c, en);
+    };
+    for (const n of await this.screen.viewTree()) walk(n, false);
+    return label;
+  }
+
   /** "Agregar" de la tarjeta de un SKU en la SRP/PLP (`product-add-<sku>`, como en el Home). */
   botonAgregar(sku: string): Locator {
     return this.screen.getByTestId(`product-add-${sku}`);

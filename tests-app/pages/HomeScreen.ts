@@ -20,6 +20,11 @@ export class HomeScreen extends BaseScreen {
     return this.selectorDeEntrega;
   }
 
+  /** "Suscríbete a UNIMARC" del navbar: solo existe en el Home (no en PDP, PLP ni SRP). */
+  get suscribete(): Locator {
+    return this.screen.getByTestId('navbar-membership');
+  }
+
   /** "Mostrar todo" de "Los más vendidos": abre la landing de la categoría de esa vitrina. */
   async tapMostrarTodo(): Promise<ListadoScreen> {
     await this.screen.getByRole('button', { name: 'Mostrar todo' }).first().tap();

@@ -431,6 +431,367 @@ test.describe('B2C-61 — Store Locator: disponibilidad y promociones por tienda
   });
 });
 
+// --- Contenido de Page Designer por segmento de tienda (CA1–CA4) -------------------------------
+
+/**
+ * Landing {PD_LANDING_SEGMENTO_URL}: cada contenido QA es el título (h2) de un banner propio. El
+ * default «QA B2C-61» es prefijo de los otros, por eso se compara línea por línea y no con includes.
+ */
+async function contenidosLanding(page: Page, url: string, recargar = true): Promise<string[]> {
+  if (recargar) await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {});
+  await page.waitForTimeout(3000);
+  // Un invitado que confirma tienda puede quedar con el login abierto encima: no es parte del caso.
+  await page.keyboard.press('Escape').catch(() => {});
+  const lineas = (await page.locator('main').innerText().catch(() => page.locator('body').innerText())).split('\n').map((l) => l.trim());
+  return [...new Set(lineas.filter((l) => /^QA B2C-61\b/.test(l)))];
+}
+
+async function capturarLanding(page: Page, cp: string, paso: number, etiqueta: string): Promise<void> {
+  await page.getByRole('heading', { name: /^QA B2C-61/ }).first().scrollIntoViewIfNeeded().catch(() => {});
+  await page.evaluate(() => window.scrollBy(0, -120)).catch(() => {});
+  await capturarEvidencia(page, cp, paso, etiqueta);
+}
+
+function anotarLanding(vistos: string[], momento: string): void {
+  test.info().annotations.push({ type: `landing ${momento}`, description: vistos.join(' | ') || '(ningún contenido QA)' });
+}
+
+/** Store Locator desde la página actual (sin pasar por el Home), para "revisar la landing sin recargar". */
+async function abrirStoreLocatorAqui(page: Page): Promise<MetodoEntregaModal> {
+  await new HomePage(page).header.storeLocator.click();
+  return new MetodoEntregaModal(page).esperarAbierto();
+}
+
+/** Despacho como invitado a otra dirección desde el modal abierto; con carro vacío no hay modal de agotarse. */
+async function invitadoADireccion(page: Page, m: MetodoEntregaModal, direccion: string): Promise<void> {
+  const numero = direccion.match(/\d+/)?.[0] ?? '';
+  await m.elegirSugerencia(direccion, new RegExp(`(?<!\\d)${numero}(?!\\d)`));
+  const continuar = m.confirmacionPin.getByRole('button', { name: /continuar con detalles de la direcci[óo]n/i });
+  const agregar = m.confirmacionPin.getByRole('button', { name: /^agregar direcci[óo]n$/i });
+  await continuar.or(agregar).first().waitFor({ state: 'visible', timeout: 30000 });
+  if (await continuar.isVisible()) await continuar.click();
+  await agregar.click();
+}
+
+/**
+ * Tras un cambio de método de entrega con sesión: responde el OTP de «Autenticación requerida», acepta
+ * «Algunos productos podrían agotarse» y, si se pide, «Continuar con esta dirección» del modal sin
+ * horarios, hasta que `listo()` sea verdadero o aparezca «Aún no llegamos a esta dirección».
+ */
+async function resolverCambio(page: Page, m: MetodoEntregaModal, correo: string, desde: Date, listo: () => Promise<boolean>, eventos: string[]): Promise<void> {
+  const agotarse = new AgotarseModal(page);
+  const sinHorarios = page.getByRole('dialog').filter({ hasText: /por ahora no hay horarios/i }).locator('visible=true').first();
+  let otp = 0;
+  const fin = Date.now() + 90000;
+  while (Date.now() < fin) {
+    if (await m.modalOtp.isVisible().catch(() => false)) {
+      const login = new LoginModal(page);
+      await login.escribirCodigo(await esperarOtp(correo, desde, { digitos: 6 }));
+      await m.modalOtp.waitFor({ state: 'hidden', timeout: 30000 }).catch(() => {});
+      eventos.push('otp'); otp++; desde = marcaOtp();
+    }
+    if (await agotarse.botonSi.isVisible().catch(() => false)) { await agotarse.botonSi.click(); eventos.push('agotarse'); }
+    if (await sinHorarios.isVisible().catch(() => false)) { eventos.push('sin-horarios'); return; }
+    if (await m.modalSinCobertura.isVisible().catch(() => false)) { eventos.push('sin-cobertura'); return; }
+    if (await listo()) return;
+    await page.waitForTimeout(700);
+  }
+}
+
+test.describe('B2C-61 — Contenido por segmento de tienda (invitado)', () => {
+  test.describe.configure({ timeout: 420000 });
+  for (const [tipo, vp, ff] of [['D', DESKTOP, 'Desktop'], ['M', MOBILE, 'Mobile']] as const) {
+    test.describe(`${ff} segmentos`, () => {
+      test.use(vp);
+
+      test(`TC-B2C61-${tipo}-001 · Al setear una dirección se muestra el contenido del segmento de su tienda (${ff})`, async ({ page, testData }) => {
+        const cp = `TC-B2C61-${tipo}-001`;
+        await conDireccion(page, tk(testData, 'DIRECCION_DESPACHO_001'));
+        await capturarEvidencia(page, cp, 5, 'dirección confirmada');
+        const vistos = await contenidosLanding(page, tk(testData, 'PD_LANDING_SEGMENTO_URL'));
+        anotarLanding(vistos, 'con la dirección');
+        await capturarLanding(page, cp, 6, 'landing de segmentos');
+        expect(vistos, `muestra {CONTENIDO_SEGMENTO_A}`).toContain(tk(testData, 'CONTENIDO_SEGMENTO_A'));
+      });
+
+      test(`TC-B2C61-${tipo}-002 · Si el segmento de la tienda no tiene contenido se muestra el contenido por defecto (${ff})`, async ({ page, testData }) => {
+        const cp = `TC-B2C61-${tipo}-002`;
+        await conDireccion(page, tk(testData, 'DIRECCION_TIENDA_SIN_SEGMENTO'));
+        await capturarEvidencia(page, cp, 5, 'dirección confirmada');
+        const vistos = await contenidosLanding(page, tk(testData, 'PD_LANDING_SEGMENTO_URL'));
+        anotarLanding(vistos, 'con la dirección');
+        await capturarLanding(page, cp, 6, 'landing de segmentos');
+        expect(vistos, 'muestra {CONTENIDO_DEFAULT}').toContain(tk(testData, 'CONTENIDO_DEFAULT'));
+        expect(vistos, 'no muestra {CONTENIDO_SEGMENTO_A}').not.toContain(tk(testData, 'CONTENIDO_SEGMENTO_A'));
+        expect(vistos, 'no muestra {CONTENIDO_SEGMENTO_B}').not.toContain(tk(testData, 'CONTENIDO_SEGMENTO_B'));
+      });
+
+      test(`TC-B2C61-${tipo}-003 · Sin tienda asignada se muestra el contenido por defecto (${ff})`, async ({ page, testData }) => {
+        const cp = `TC-B2C61-${tipo}-003`;
+        const vistos = await contenidosLanding(page, tk(testData, 'PD_LANDING_SEGMENTO_URL'));
+        anotarLanding(vistos, 'sin tienda');
+        await new HomePage(page).cookies.aceptarSiAparece();
+        await capturarLanding(page, cp, 1, 'landing sin tienda');
+        expect(vistos, 'muestra {CONTENIDO_DEFAULT}').toContain(tk(testData, 'CONTENIDO_DEFAULT'));
+        expect(vistos, 'no muestra {CONTENIDO_SEGMENTO_A}').not.toContain(tk(testData, 'CONTENIDO_SEGMENTO_A'));
+        expect(vistos, 'no muestra {CONTENIDO_SEGMENTO_B}').not.toContain(tk(testData, 'CONTENIDO_SEGMENTO_B'));
+      });
+
+      test(`TC-B2C61-${tipo}-004 · Al cambiar a otra tienda el contenido cambia en la siguiente carga de página (${ff})`, async ({ page, testData }) => {
+        const cp = `TC-B2C61-${tipo}-004`;
+        const url = tk(testData, 'PD_LANDING_SEGMENTO_URL');
+        const A = tk(testData, 'CONTENIDO_SEGMENTO_A'), B = tk(testData, 'CONTENIDO_SEGMENTO_B');
+        await conDireccion(page, tk(testData, 'DIRECCION_DESPACHO_001'));
+        const v1 = await contenidosLanding(page, url);
+        anotarLanding(v1, 'paso 2');
+        await capturarLanding(page, cp, 2, 'landing con la dirección activa');
+        expect(v1, 'paso 2: muestra {CONTENIDO_SEGMENTO_A}').toContain(A);
+        const m = await abrirStoreLocatorAqui(page);
+        await invitadoADireccion(page, m, tk(testData, 'DIRECCION_OTRA_TIENDA'));
+        await m.root.waitFor({ state: 'hidden', timeout: 45000 }).catch(() => {});
+        const v2 = await contenidosLanding(page, url, false);
+        anotarLanding(v2, 'sin recargar');
+        await capturarLanding(page, cp, 5, 'landing sin recargar');
+        expect(v2, 'sin recargar sigue {CONTENIDO_SEGMENTO_A}').toContain(A);
+        const v3 = await contenidosLanding(page, url);
+        anotarLanding(v3, 'al recargar');
+        await capturarLanding(page, cp, 6, 'landing al volver a cargar');
+        expect(v3, 'al recargar muestra {CONTENIDO_SEGMENTO_B}').toContain(B);
+      });
+
+      test(`TC-B2C61-${tipo}-005 · Al cambiar a una dirección sin cobertura se activa Sin cobertura sin re-asignar segmento (${ff})`, async ({ page, testData }) => {
+        const cp = `TC-B2C61-${tipo}-005`;
+        await conDireccion(page, tk(testData, 'DIRECCION_DESPACHO_001'));
+        const home = new HomePage(page);
+        await home.goto();
+        await home.header.storeLocator.click();
+        const m = await new MetodoEntregaModal(page).esperarAbierto();
+        await invitadoADireccion(page, m, tk(testData, 'DIRECCION_SIN_COBERTURA'));
+        await expect(m.modalSinCobertura, 'modal «Aún no llegamos a esta dirección»').toBeVisible({ timeout: 45000 });
+        await capturarEvidencia(page, cp, 6, 'modal sin cobertura');
+        await m.modalSinCobertura.getByRole('button', { name: /^close$|^cerrar$/i }).first().click().catch(async () => page.keyboard.press('Escape'));
+        await page.waitForTimeout(2000);
+        const vistos = await contenidosLanding(page, tk(testData, 'PD_LANDING_SEGMENTO_URL'));
+        anotarLanding(vistos, 'tras sin cobertura');
+        await capturarLanding(page, cp, 8, 'landing tras cerrar sin cobertura');
+        expect(vistos, 'sigue {CONTENIDO_SEGMENTO_A}').toContain(tk(testData, 'CONTENIDO_SEGMENTO_A'));
+      });
+
+      test(`TC-B2C61-${tipo}-006 · El segmento del invitado persiste al navegar durante la sesión (${ff})`, async ({ page, testData }) => {
+        const cp = `TC-B2C61-${tipo}-006`;
+        await conDireccion(page, tk(testData, 'DIRECCION_DESPACHO_001'));
+        const home = new HomePage(page);
+        await home.goto();
+        // Paso 2: una PLP (la primera categoría enlazada desde el Home).
+        const cat = page.locator('a[href*="/category/"]').locator('visible=true').first();
+        await cat.click();
+        await page.waitForURL(/\/category\//, { timeout: 30000 });
+        await page.waitForTimeout(3000);
+        await capturarEvidencia(page, cp, 2, 'PLP');
+        const vistos = await contenidosLanding(page, tk(testData, 'PD_LANDING_SEGMENTO_URL'));
+        anotarLanding(vistos, 'tras navegar');
+        await capturarLanding(page, cp, 3, 'landing tras navegar');
+        expect(vistos, 'sigue {CONTENIDO_SEGMENTO_A}').toContain(tk(testData, 'CONTENIDO_SEGMENTO_A'));
+      });
+
+      test(`TC-B2C61-${tipo}-018 · Al cambiar a una tienda válida sin segmento configurado se aplica el contenido por defecto (${ff})`, async ({ page, testData }) => {
+        const cp = `TC-B2C61-${tipo}-018`;
+        const url = tk(testData, 'PD_LANDING_SEGMENTO_URL');
+        const A = tk(testData, 'CONTENIDO_SEGMENTO_A');
+        const sinSeg = tk(testData, 'DIRECCION_TIENDA_SIN_SEGMENTO');
+        await conDireccion(page, tk(testData, 'DIRECCION_DESPACHO_001'));
+        const v1 = await contenidosLanding(page, url);
+        anotarLanding(v1, 'paso 2');
+        await capturarLanding(page, cp, 2, 'landing con la dirección activa');
+        expect(v1, 'paso 2: muestra {CONTENIDO_SEGMENTO_A}').toContain(A);
+        const m = await abrirStoreLocatorAqui(page);
+        await invitadoADireccion(page, m, sinSeg);
+        await m.root.waitFor({ state: 'hidden', timeout: 45000 }).catch(() => {});
+        await capturarEvidencia(page, cp, 6, 'dirección sin segmento seteada');
+        expect(await m.modalSinCobertura.isVisible().catch(() => false), 'sin modal «Aún no llegamos»').toBe(false);
+        await expect(new HomePage(page).header.storeLocator, 'la dirección queda seteada').toContainText(new RegExp(sinSeg.split(',')[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/u/g, '[uú]'), 'i'), { timeout: 20000 });
+        const v2 = await contenidosLanding(page, url);
+        anotarLanding(v2, 'al recargar');
+        await capturarLanding(page, cp, 7, 'landing al volver a cargar');
+        expect(v2, 'muestra {CONTENIDO_DEFAULT}').toContain(tk(testData, 'CONTENIDO_DEFAULT'));
+        expect(v2, 'no muestra {CONTENIDO_SEGMENTO_A}').not.toContain(A);
+      });
+    });
+  }
+});
+
+test.describe('B2C-61 — Contenido por segmento de tienda (logueado)', () => {
+  for (const [tipo, vp, ff] of [['D', DESKTOP, 'Desktop'], ['M', MOBILE, 'Mobile']] as const) {
+    test.describe(`${ff} segmentos logueado`, () => {
+      test.use(vp);
+
+      /** Login + carro vacío + método de entrega de partida (precondición de cada caso). */
+      async function preparar(page: Page, correo: string, inicio: { despacho?: string; retiro?: string }): Promise<{ home: HomePage }> {
+        const home = new HomePage(page);
+        await home.goto();
+        await home.cookies.aceptarSiAparece();
+        if (ff === 'Desktop') await loginConOtp(page, correo);
+        else await loginMobile(page, correo);
+        const carro = new CarroPage(page);
+        await carro.goto();
+        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+        if (await carro.botonVaciarCarro.isVisible().catch(() => false)) await carro.vaciar();
+        await home.goto();
+        const objetivo = (inicio.despacho ?? inicio.retiro)!.split(',')[0].replace(/^unimarc\s+/i, '');
+        const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        // En Mobile el header muestra la ETIQUETA de la dirección guardada («Casa»), no la calle.
+        let activo = home.header.storeLocator.filter({ hasText: new RegExp(esc(objetivo), 'i') });
+        if (await activo.isVisible().catch(() => false)) return { home };
+        await home.header.storeLocator.click();
+        const m = await new MetodoEntregaModal(page).esperarAbierto();
+        const desde = marcaOtp();
+        if (inicio.retiro) {
+          await m.tabRetiroEnTienda.click();
+          await m.elegirTienda(inicio.retiro);
+        } else {
+          await m.tabDespachoDomicilio.click();
+          const g = (await m.direccionesGuardadas()).find((x) => x.direccion.toLowerCase().startsWith(objetivo.toLowerCase()));
+          if (g) activo = home.header.storeLocator.filter({ hasText: new RegExp(`${esc(objetivo)}|^\\s*${esc(g.etiqueta)}(?=\\s|Desde|$)`, 'i') });
+          if (g) {
+            await m.elegirGuardada(g.etiqueta);
+            await m.root.getByRole('button', { name: /^confirmar/i }).locator('visible=true').first().click({ timeout: 8000 }).catch(() => {});
+          } else {
+            const numero = inicio.despacho!.match(/\d+/)?.[0] ?? '';
+            await m.agregarDireccion(inicio.despacho!, new RegExp(`(?<!\\d)${numero}(?!\\d)`));
+          }
+        }
+        await resolverCambio(page, m, correo, desde, () => activo.isVisible().catch(() => false), []);
+        await expect(activo, `método de entrega de partida: ${objetivo}`).toBeVisible({ timeout: 30000 });
+        return { home };
+      }
+
+      test(`TC-B2C61-${tipo}-007 · El segmento del logueado persiste en su perfil durante la sesión (${ff})`, { tag: '@otp' }, async ({ page, testData }) => {
+        test.setTimeout(360000);
+        const cp = `TC-B2C61-${tipo}-007`;
+        const correo = tk(testData, 'USER_AUTH_001').split(' / ')[0];
+        await conCandado(correo, async () => {
+          await preparar(page, correo, { despacho: tk(testData, 'DIRECCION_DESPACHO_001') });
+          await capturarEvidencia(page, cp, 1, 'sesión con la dirección de la cuenta');
+          const cat = page.locator('a[href*="/category/"]').locator('visible=true').first();
+          await cat.click();
+          await page.waitForURL(/\/category\//, { timeout: 30000 });
+          await page.waitForTimeout(3000);
+          await capturarEvidencia(page, cp, 2, 'PLP');
+          const vistos = await contenidosLanding(page, tk(testData, 'PD_LANDING_SEGMENTO_URL'));
+          anotarLanding(vistos, 'tras navegar');
+          await capturarLanding(page, cp, 3, 'landing tras navegar');
+          expect(vistos, 'muestra {CONTENIDO_SEGMENTO_A}').toContain(tk(testData, 'CONTENIDO_SEGMENTO_A'));
+        });
+      });
+
+      test(`TC-B2C61-${tipo}-020 · Al pasar de retiro en tienda a despacho a domicilio se asigna el segmento de la tienda abastecedora (${ff})`, { tag: '@otp' }, async ({ page, testData }) => {
+        test.setTimeout(420000);
+        const cp = `TC-B2C61-${tipo}-020`;
+        const correo = tk(testData, 'USER_AUTH_001').split(' / ')[0];
+        const url = tk(testData, 'PD_LANDING_SEGMENTO_URL');
+        const dir = tk(testData, 'DIRECCION_DESPACHO_001');
+        await conCandado(correo, async () => {
+          await preparar(page, correo, { retiro: tk(testData, 'TIENDA_RETIRO_001') });
+          const v1 = await contenidosLanding(page, url);
+          anotarLanding(v1, 'paso 2');
+          await capturarLanding(page, cp, 2, 'landing con retiro activo');
+          expect(v1, 'paso 2: muestra {CONTENIDO_SEGMENTO_RETIRO}').toContain(tk(testData, 'CONTENIDO_SEGMENTO_RETIRO'));
+          const m = await abrirStoreLocatorAqui(page);
+          await m.tabDespachoDomicilio.click();
+          const calle = dir.split(',')[0];
+          const g = (await m.direccionesGuardadas()).find((x) => x.direccion.toLowerCase().startsWith(calle.toLowerCase()));
+          expect(g, `${dir} es una dirección guardada de la cuenta`).toBeTruthy();
+          const desde = marcaOtp();
+          await m.elegirGuardada(g!.etiqueta);
+          await m.root.getByRole('button', { name: /^confirmar/i }).locator('visible=true').first().click({ timeout: 8000 }).catch(() => {});
+          const eventos: string[] = [];
+          const activo = new HomePage(page).header.storeLocator.filter({ hasText: new RegExp(`${calle}|^\\s*${g!.etiqueta}(?=\\s|Desde|$)`, 'i') });
+          await resolverCambio(page, m, correo, desde, () => activo.isVisible().catch(() => false), eventos);
+          test.info().annotations.push({ type: 'eventos', description: eventos.join(',') || 'ninguno' });
+          await capturarEvidencia(page, cp, 5, 'despacho a la dirección guardada');
+          await expect(activo, 'la dirección queda activa').toBeVisible({ timeout: 30000 });
+          expect(eventos, 'sin pedir OTP').not.toContain('otp');
+          const v2 = await contenidosLanding(page, url);
+          anotarLanding(v2, 'al recargar');
+          await capturarLanding(page, cp, 6, 'landing al volver a cargar');
+          expect(v2, 'muestra {CONTENIDO_SEGMENTO_A}').toContain(tk(testData, 'CONTENIDO_SEGMENTO_A'));
+        });
+      });
+
+      for (const [n, titulo, destino] of [
+        ['021', 'Al pasar de despacho a domicilio a retiro en tienda se asigna el segmento de la tienda de retiro', 'retiro'],
+        ['023', 'Al elegir una tienda de retiro sin cobertura se activa Sin cobertura sin re-asignar segmento', 'sin-cobertura'],
+        ['024', 'Al continuar con una dirección de despacho sin horarios se asigna el segmento de su tienda abastecedora', 'sin-sla'],
+      ] as const) {
+        test(`TC-B2C61-${tipo}-${n} · ${titulo} (${ff})`, { tag: '@otp' }, async ({ page, testData }) => {
+          test.setTimeout(420000);
+          const cp = `TC-B2C61-${tipo}-${n}`;
+          const correo = tk(testData, 'USER_AUTH_001').split(' / ')[0];
+          const url = tk(testData, 'PD_LANDING_SEGMENTO_URL');
+          const A = tk(testData, 'CONTENIDO_SEGMENTO_A');
+          await conCandado(correo, async () => {
+            await preparar(page, correo, { despacho: tk(testData, 'DIRECCION_DESPACHO_001') });
+            const v1 = await contenidosLanding(page, url);
+            anotarLanding(v1, 'paso 2');
+            await capturarLanding(page, cp, 2, 'landing con despacho activo');
+            expect(v1, 'paso 2: muestra {CONTENIDO_SEGMENTO_A}').toContain(A);
+            const m = await abrirStoreLocatorAqui(page);
+            const desde = marcaOtp();
+            let objetivo: string;
+            if (destino === 'sin-sla') {
+              const dir = tk(testData, 'DIRECCION_SIN_SLA');
+              objetivo = dir.split(',')[0];
+              await m.tabDespachoDomicilio.click();
+              await m.agregarDireccion(dir, new RegExp(`(?<!\\d)${dir.match(/\d+/)![0]}(?!\\d)`));
+            } else {
+              const tienda = tk(testData, destino === 'retiro' ? 'TIENDA_RETIRO_001' : 'TIENDA_RETIRO_SIN_COBERTURA');
+              objetivo = tienda.replace(/^unimarc\s+/i, '');
+              await m.tabRetiroEnTienda.click();
+              await m.elegirTienda(tienda);
+            }
+            const eventos: string[] = [];
+            const activo = new HomePage(page).header.storeLocator.filter({ hasText: new RegExp(objetivo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') });
+            await resolverCambio(page, m, correo, desde, () => activo.isVisible().catch(() => false), eventos);
+            test.info().annotations.push({ type: 'eventos', description: eventos.join(',') || 'ninguno' });
+            if (destino === 'sin-cobertura') {
+              await capturarEvidencia(page, cp, 8, 'modal sin cobertura');
+              expect(eventos, 'flujo Sin cobertura (B2C-123)').toContain('sin-cobertura');
+              await m.modalSinCobertura.getByRole('button', { name: /^close$|^cerrar$/i }).first().click().catch(async () => page.keyboard.press('Escape'));
+            } else if (destino === 'sin-sla') {
+              await capturarEvidencia(page, cp, 8, 'modal sin horarios');
+              expect(eventos, 'modal «Por ahora no hay horarios disponibles»').toContain('sin-horarios');
+              await page.getByRole('button', { name: /continuar con esta direcci[óo]n/i }).click();
+              const fin = Date.now() + 60000;
+              while (Date.now() < fin && !(await activo.isVisible().catch(() => false))) {
+                await resolverCambio(page, m, correo, new Date(Date.now() - 5000), () => activo.isVisible().catch(() => false), eventos);
+                await page.waitForTimeout(500);
+              }
+              await capturarEvidencia(page, cp, 9, 'dirección sin horarios seteada');
+              await expect(new HomePage(page).header.storeLocator, 'aviso «Dirección sin horarios disponibles»').toContainText(/sin horarios disponibles/i, { timeout: 30000 });
+            } else {
+              await capturarEvidencia(page, cp, 7, 'retiro en tienda activo');
+              await expect(activo, 'retiro en tienda activo').toBeVisible({ timeout: 30000 });
+            }
+            await page.waitForTimeout(2000);
+            const v2 = await contenidosLanding(page, url);
+            anotarLanding(v2, 'al recargar');
+            await capturarLanding(page, cp, 10, 'landing al volver a cargar');
+            if (destino === 'retiro') {
+              expect(v2, 'muestra {CONTENIDO_SEGMENTO_RETIRO}').toContain(tk(testData, 'CONTENIDO_SEGMENTO_RETIRO'));
+              expect(v2, 'no muestra {CONTENIDO_SEGMENTO_A}').not.toContain(A);
+            } else if (destino === 'sin-cobertura') {
+              expect(v2, 'sigue {CONTENIDO_SEGMENTO_A}').toContain(A);
+            } else {
+              expect(v2, 'muestra {CONTENIDO_SEGMENTO_SIN_SLA}').toContain(tk(testData, 'CONTENIDO_SEGMENTO_SIN_SLA'));
+            }
+          });
+        });
+      }
+    });
+  }
+});
+
 async function t(s: ShelfProducto): Promise<string> {
   return (await s.texto()).replace(/\s+/g, ' ');
 }

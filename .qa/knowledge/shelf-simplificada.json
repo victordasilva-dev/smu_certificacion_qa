@@ -74,7 +74,9 @@
     "2026-11-18: el buscador encuentra productos por SKU (el termino puede ser el SKU declarado). El modal solo se abre con un clic real en el input (no con click() desde el DOM).",
     "2026-12-14 (B2C-64 D/M-026..029, todos Aprobado): en el modal del buscador el nombre es <a href=PDP><span>Marca | Nombre</span></a>, no un botón (ShelfSimplificadaItem.nombre acepta a|button). Imagen y nombre cierran el modal y abren la PDP.",
     "Favoritos como invitado: Desktop abre el modal de login sobre el buscador; Mobile lo abre a pantalla completa ('¡Hola, ingresa aquí!') tapando el buscador: cerrar con X antes de leer el corazón. Logueado: aria-label 'Guardar en favoritos' <-> 'Quitar de favoritos'; la lista vive en /account/mis-favoritos.",
-    "WebKit en esta máquina (Windows, sin msvcp140_1.dll): los clics quedan colgados en 'performing click action', también en tests antes aprobados. Mobile se corrió con MOBILE_BROWSER=chromium por entorno."
+    "WebKit en esta máquina (Windows, sin msvcp140_1.dll): los clics quedan colgados en 'performing click action', también en tests antes aprobados. Mobile se corrió con MOBILE_BROWSER=chromium por entorno.",
+    "APP (2026-12-30, Pixel 4 API 33, app v1.0.1): la shelf simplificada del buscador es la tarjeta product-<sku> del resultado de búsqueda. {SKU_VALID_001} (7407, Leche descremada Colun 1 L) solo sale buscando el SKU completo o «colun»; «leche descremada colun» trae el de chocolate (en la web el nombre completo sí lo trae). Favoritos = Button «Agregar a mis productos»/«Quitar de mis productos» en la franja superior (CucardaShelf.franja); invitado → «¡Hola, inicia sesión o regístrate!». Mis productos › Mis favoritos lista los marcados. «Agregar» → «En carro N un.» con stepper product-increment-<sku> y Floating Cart con el número. uiautomator a menudo no vuelca los resultados de búsqueda: capturar y reintentar (tolerante).",
+    "{COMPRADOR_USER} («Karl») tiene 7407 en favoritos (estado restaurado el 2026-12-30 tras B2C-64 APP-021); la precondición «no está en favoritos» exige desmarcarlo antes."
   ],
   "history": []
 }

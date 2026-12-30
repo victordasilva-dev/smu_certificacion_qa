@@ -1,5 +1,5 @@
 {
-  "plugin_version": "1.28.0",
+  "plugin_version": "1.30.0",
   "files": {
     ".env.example": "4bd499947eefd96c1c6fd0e0c4752ad3b71c4e8820a9e74269192e3adf161304",
     ".gitignore": "70bd1a90b2338cf1cc559fdcafb037753d995d5cdbdfa46fe32d86db5d118c37",
@@ -34,6 +34,7 @@
     "tests-preflight/limpiar.ts": "528128717e601d0beac256272ac2e3b4614650a820fc3b4a3c6c0210266355ad",
     "tests-preflight/preflight.spec.ts": "9fdcceaaf2e81bdf905e722c574704e853360f388018c86758424884489626e6",
     "tests-preflight/verificadores.ts": "8d70b1d9cf09ecec11fcd35a59186c8969b44ae728252d8f93f02e26de3b3e76",
-    "tests/support/resultadosAcumulados.ts": "088b536b28e7834ce67edda3bde169d95879b36c2259747ac5a31bfbd62372f2"
+    "tests/support/resultadosAcumulados.ts": "088b536b28e7834ce67edda3bde169d95879b36c2259747ac5a31bfbd62372f2",
+    "tests/support/ocapiData.ts": "008560a7440da80d48447dd0be2fffddfbf1e81a82500eaa5e835afd8d5fa89d"
   }
 }

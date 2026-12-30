@@ -255,12 +255,13 @@ export class HeaderFull {
    *
    * Con una dirección aplicada el botón no dice "despacho": muestra la calle, "Desde: <día y
    * hora>" y el costo ("Calle Uno 23, La Florida · Desde: Lun 28/09, 15:00 hrs. · $2.990"). Por
-   * eso el filtro acepta también "Desde:" (B2C-26).
+   * eso el filtro acepta también "Desde:" (B2C-26). Con una dirección sin horarios (B2C-127) no hay
+   * "Desde:": dice "<calle> · ⚠ Dirección sin horarios disponibles".
    */
   get storeLocator(): Locator {
     return this.root
       .getByRole('button')
-      .filter({ hasText: /elige una forma de entrega|despacho|retiro en tienda|desde:/i })
+      .filter({ hasText: /elige una forma de entrega|despacho|retiro en tienda|desde:|sin horarios disponibles/i })
       .locator('visible=true')
       .first();
   }

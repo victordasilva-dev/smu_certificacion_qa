@@ -114,6 +114,25 @@ export async function captura(): Promise<Buffer> {
   return execSync('adb exec-out screencap -p', { windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: 30000 });
 }
 
+/**
+ * Color RGB de un punto de la pantalla en coordenadas relativas (0–1): para estados que el árbol
+ * no expone, como el skeleton gris de una pantalla que carga. Android: `screencap` crudo (cabecera
+ * de 16 bytes —ancho, alto, formato, espacio de color— y luego RGBA). En iOS lanza `SoloAndroidError`.
+ */
+export function colorRelativo(fx: number, fy: number): [number, number, number] {
+  soloAndroid('colorRelativo', 'lee el framebuffer crudo de screencap');
+  const raw = execFileSync('adb', ['exec-out', 'screencap'], { windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: 30000 });
+  const w = raw.readUInt32LE(0);
+  const h = raw.readUInt32LE(4);
+  const o = 16 + (Math.round(fy * (h - 1)) * w + Math.round(fx * (w - 1))) * 4;
+  return [raw[o], raw[o + 1], raw[o + 2]];
+}
+
+/** Abre un enlace (App Link / deep link) como lo abriría el sistema. Las dos plataformas: `device.openUrl`. */
+export async function abrirEnlace(url: string): Promise<void> {
+  await actual().device.openUrl(url);
+}
+
 // ─── Toques y gestos ────────────────────────────────────────────────────────────────────────────
 
 /**

@@ -20,3 +20,20 @@ export async function restaurarRed(): Promise<void> {
     if (/network: \d+/i.test(s) || /Active default network: \d+/.test(s)) return;
   }
 }
+
+/**
+ * Red lenta del emulador ({RED_LENTA_APP} de B2C-31: `network speed gsm` + `network delay gprs`).
+ * Solo emulador Android: en iOS lanza `SoloAndroidError` (el equivalente es el Network Link
+ * Conditioner de la Mac).
+ */
+export async function redLenta(): Promise<void> {
+  disp.adbEmu('network speed gsm');
+  disp.adbEmu('network delay gprs');
+}
+
+/** Vuelve la red del emulador a velocidad completa y sin latencia. */
+export async function redNormal(): Promise<void> {
+  if (disp.esIos()) return;
+  disp.adbEmu('network speed full');
+  disp.adbEmu('network delay none');
+}

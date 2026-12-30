@@ -1,3 +1,4 @@
+import './ocultarConsolas'; // primero: oculta las consolas de adb/mobilecli en Windows
 import * as path from 'path';
 import { defineConfig, type MobilewrightConfig } from 'mobilewright';
 import { loadDotEnv } from '../../tests/support/dotenv';

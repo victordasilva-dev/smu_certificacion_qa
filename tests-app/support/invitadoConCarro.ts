@@ -56,7 +56,10 @@ export async function fijarDireccionInvitado(screen: Screen, device: any, bundle
   const dir = token(testData, tokenDireccion)!;
   const calle = dir.split(',')[0].trim();
   // La app normaliza el nombre de la calle ("A. Las Conder 14791" → "Avenida Las Condes 14791"): solo la dirección por defecto se compara por texto.
-  const enHeader = tokenDireccion === 'DIRECCION_DESPACHO_001' ? calle : new RegExp(`(?<!\\d)${dir.match(/\d+/)?.[0] ?? calle}(?!\\d)`);
+  // Con una calle larga el header la trunca con «…» y el número no se ve: también vale el inicio del nombre de la calle.
+  const escapar = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const inicioCalle = calle.replace(/^(Av\.?|Avenida|A\.)\s+/i, '').split(/\s+/).slice(0, 2).join(' ');
+  const enHeader = tokenDireccion === 'DIRECCION_DESPACHO_001' ? calle : new RegExp(`(?<!\\d)${dir.match(/\d+/)?.[0] ?? escapar(calle)}(?!\\d)|${escapar(inicioCalle)}`);
   const tabs = new TabBar(screen, p);
   const nav = new NavBar(screen, p);
   for (let intento = 1; ; intento++) {
