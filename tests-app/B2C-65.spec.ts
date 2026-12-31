@@ -17,9 +17,11 @@ import * as disp from './support/dispositivo';
  * {SRP_URL} es /search?q=carne. La sesión es {USER_AUTH_001} (correo + OTP).
  *
  * Sin `test()`:
- * - 011 compara la cucarda entre iOS y Android: sin iOS no tiene veredicto (queda Pendiente).
- * - 012 ({SKU_SIN_IMAGEN} = 029400-KG no tiene cucarda en Vacuno), 013 y 014 (SKU en TBD):
- *   Bloqueado Data, se cierran sin ejecutar.
+ * - 011: la planilla no le pide código («Código Playwright» vacío); se quitó el 2026-12-30.
+ * - 013 ({SKU_LABEL_CAT_PROMO} = «Imperdibles», un texto de label y no un SKU): Bloqueado Data.
+ * 012 corre con una cucarda QA escrita por OCAPI en {SKU_SIN_IMAGEN} (029400-KG no trae cucarda propia),
+ * que se restaura al terminar (.qa/run/b65-respaldo-029400.json).
+ * - 014 busca {SKU_LABEL_MULTIPROMO} por SKU: no está en la PLP de {PLP_URL}.
  */
 
 const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -131,7 +133,8 @@ test.describe('B2C-65 — Cucarda del shelf (Android)', () => {
 
   test('TC-65-APP-003 · La cucarda se muestra en carruseles y colecciones del Home [Logueado] (Android)', async ({ screen, plataforma: p, testData }) => {
     const cp = 'TC-65-APP-003';
-    const SKU = sku(testData, 'SKU_CUCARDA');
+    // La fila declara {SKU_CUCARDA_CARRUSEL} (2026-12-30): {SKU_CUCARDA} no está en ningún carrusel del Home.
+    const SKU = token(testData, 'SKU_CUCARDA_CARRUSEL') ?? sku(testData, 'SKU_CUCARDA');
     const s = await abrirApp(screen, p, testData, cp);
     await tol(() => screen.getByTestId('tab-Home').tap());
     await dormir(5000);
@@ -155,9 +158,9 @@ test.describe('B2C-65 — Cucarda del shelf (Android)', () => {
       }
       if (!hallado) { await swipe(540, 1700, 540, 1000, 700); await dormir(1800); }
     }
-    if (!hallado) throw precondicion(`{SKU_CUCARDA} (${SKU}) no aparece en ningún carrusel del Home`);
+    if (!hallado) throw precondicion(`{SKU_CUCARDA_CARRUSEL} (${SKU}) no aparece en ningún carrusel del Home`);
     const f = (await s.franja(SKU))!;
-    await s.capturarEvidencia(cp, 3, 'shelf con la cucarda en el carrusel', { elemento: s.shelf(SKU) });
+    await s.capturarEvidencia(cp, 3, 'shelf con la cucarda en el carrusel'); // pantalla completa: la tarjeta del carrusel no siempre pasa el chequeo de visibilidad
     test.info().annotations.push({ type: 'cucarda', description: describir(f) });
     expect(f.textos.length, 'el shelf muestra una cucarda').toBeGreaterThan(0);
     expect(esquinaSuperiorIzquierda(f), 'la cucarda está en la esquina superior izquierda').toBe(true);
@@ -305,15 +308,42 @@ test.describe('B2C-65 — Cucarda del shelf (Android)', () => {
     await s.capturarEvidencia(cp);
   });
 
-  test('TC-65-APP-011 · Registro de la cucarda en Android para comparar con iOS [Logueado] (Android)', async ({ screen, plataforma: p, testData }) => {
-    const cp = 'TC-65-APP-011';
-    const SKU = sku(testData, 'SKU_CYBER');
+  test('TC-65-APP-012 · La cucarda se muestra sobre la imagen placeholder [Logueado] (Android)', { tag: '@otp' }, async ({ screen, plataforma: p, testData }) => {
+    const cp = 'TC-65-APP-012';
+    const SKU = sku(testData, 'SKU_SIN_IMAGEN');
+    const REF = sku(testData, 'SKU_CYBER');
     const s = await plpVacuno(screen, p, testData, cp);
-    if (!(await s.buscar(SKU))) throw precondicion(`{SKU_CYBER} (${SKU}) no aparece en la PLP Vacuno`);
+    if (!(await s.buscar(SKU))) throw precondicion(`{SKU_SIN_IMAGEN} (${SKU}) no aparece en la PLP Vacuno`);
     const f = (await s.franja(SKU))!;
-    await s.capturarEvidencia(cp, 4, 'cucarda en Android', { elemento: s.shelf(SKU) });
-    test.info().annotations.push({ type: 'cucarda Android', description: describir(f) });
-    // Sin iOS no hay comparación posible: este test solo deja el registro de Android.
-    expect(f.textos.length, 'el shelf muestra la cucarda').toBe(1);
+    await s.capturarEvidencia(cp, 4, 'shelf sin imagen con la cucarda', { elemento: s.shelf(SKU) });
+    test.info().annotations.push({ type: 'cucarda sin imagen', description: describir(f) });
+    expect(f.textos.length, 'el shelf sin imagen muestra la cucarda').toBe(1);
+    expect(esquinaSuperiorIzquierda(f), 'la cucarda está en la esquina superior izquierda').toBe(true);
+    expect([f.textos[0].x - f.shelf.x, f.textos[0].y - f.shelf.y], 'misma posición que sobre una imagen real (dx 45, dy 36)').toEqual([45, 36]);
+    // Referencia: la cucarda sobre una imagen real ({SKU_CYBER}, misma PLP) tiene el mismo alto.
+    if (await s.buscar(REF)) {
+      const r = (await s.franja(REF))!;
+      test.info().annotations.push({ type: 'cucarda con imagen', description: describir(r) });
+      expect(f.textos[0].h, 'mismo alto que la cucarda sobre una imagen real').toBe(r.textos[0]?.h);
+      await s.capturarEvidencia(cp, 5, 'referencia: cucarda sobre imagen real', { elemento: s.shelf(REF) });
+    }
+    await s.capturarEvidencia(cp);
+  });
+
+  test('TC-65-APP-014 · Prioridad entre labels de promoción: gana el de membresía [Logueado] (Android)', { tag: '@otp' }, async ({ screen, plataforma: p, testData }) => {
+    const cp = 'TC-65-APP-014';
+    const SKU = sku(testData, 'SKU_LABEL_MULTIPROMO');
+    const s = await abrirApp(screen, p, testData, cp);
+    // {SKU_LABEL_MULTIPROMO} no está en la PLP de {PLP_URL} (Vacuno): con OK del usuario se ubica buscando el SKU.
+    await buscar(screen, s, SKU, true);
+    await s.capturarEvidencia(cp, 3, `resultados de «${SKU}»`);
+    if (!(await s.buscar(SKU, 3))) throw precondicion(`{SKU_LABEL_MULTIPROMO} (${SKU}) no aparece al buscarlo`);
+    const f = (await s.franja(SKU))!;
+    await s.capturarEvidencia(cp, 4, 'shelf con su cucarda', { elemento: s.shelf(SKU) });
+    test.info().annotations.push({ type: 'cucarda', description: describir(f) });
+    test.info().annotations.push({ type: 'shelf', description: (await s.delShelf(SKU)).map((x) => x.label).filter(Boolean).join(' | ') });
+    expect(f.textos.length, 'el shelf muestra una cucarda').toBe(1);
+    expect(f.textos[0].label, 'la cucarda es la de la promoción de membresía').toMatch(/membres[ií]a|club|socio/i);
+    await s.capturarEvidencia(cp);
   });
 });

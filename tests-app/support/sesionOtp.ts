@@ -160,6 +160,13 @@ export async function sesion(screen: any, p: any, cp: string, correo: string, sa
   // Tras el OTP la app puede preguntar si se cambia la dirección o el despacho: «No, gracias» deja la de la cuenta y no pide otro OTP.
   for (let i = 0; i < 6; i++) {
     n = await nodos(screen);
+    // Desde el 2026-12-30 la app puede abrir «Ingresa con rostro o huella» y pedir un segundo OTP
+    // («Autenticación requerida») antes de dejar la sesión iniciada.
+    if (i > 0 && n.some((x) => /Ingresa con rostro o huella/.test(x.label)) && n.some((x) => /Autenticaci[óo]n requerida/.test(x.label))) {
+      await ingresarCodigo(screen, await esperarCodigo(`${cp}-2`, correo, new Date(Date.now() - 30000)));
+      await dormir(5000);
+      continue;
+    }
     if (n.some((x) => /Algunos productos podr[ií]an agotarse/.test(x.label))) { await tol(() => screen.getByRole('button', { name: 'No, gracias' }).tap()); await dormir(4000); break; }
     if (n.some((x) => /Ahora no/.test(x.label))) break;
     await dormir(2000);

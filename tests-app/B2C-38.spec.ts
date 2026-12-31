@@ -15,6 +15,9 @@ import { MetodoEntregaModal } from './pages/MetodoEntregaModal';
 import { asegurarApp } from './support/appLista';
 import { AMBAS } from './support/plataformaApp';
 import * as disp from './support/dispositivo';
+import { cortarRed, restaurarRed } from './support/redApp';
+import { nodos } from './support/sesionOtp';
+import { retiroEn, despachoA, abrirMiCarro, darStock, dejarNoDisponible, restaurarNoDisponible, LISTA_POR_TIENDA } from './support/noDisponibleApp';
 
 /**
  * B2C-38 — Control de cantidad y eliminación de ítems del carro (app nativa, Android, build v1.0.7).
@@ -22,154 +25,13 @@ import * as disp from './support/dispositivo';
  * Las filas de invitado no declaran una dirección y un invitado sin dirección no puede agregar al
  * carro, así que la precondición la resuelve con {DIRECCION_DESPACHO_001} (ver `invitadoConCarro.ts`).
  *
- * Quedan sin `test()`: 011, 012 y 016 (piden sesión; el Excel de data no trae el RUT de la cuenta) y
- * 013, 014 y 015 ({HERRAMIENTA_PROXY_APP} y {CART_ITEM_API_ENDPOINT} en TBD).
+ * 011 y 012 (ítem no disponible) arman la precondición con support/noDisponibleApp.ts (stock por OCAPI);
+ * 013–015 cortan la red del emulador ({HERRAMIENTA_PROXY_APP}). Sin `test()`: 009 (el TC pide el tacho
+ * con 2 unidades, que muestran el control −).
  */
 
 const PLATAFORMA = 'Android' as const;
-/** Antepone el nombre de la etapa al error, para saber dónde se rompió. */
-async function paso<T>(nombre: string, fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (e: any) {
-    throw new Error(`[${nombre}] ${String(e?.message ?? e).split('\n')[0]}`);
-  }
-}
-
-const pausa = (ms: number) => new Promise((s) => setTimeout(s, ms));
-
-async function textos(screen: Screen): Promise<{ t: string; id: string }[]> {
-  const out: { t: string; id: string }[] = [];
-  const walk = (n: any) => {
-    const t = (n.label ?? n.text ?? n.value ?? '').toString().trim();
-    const id = (n.identifier ?? n.resourceId ?? '').toString();
-    if (t || id) out.push({ t, id });
-    for (const c of n.children ?? []) walk(c);
-  };
-  for (const n of await tol(() => screen.viewTree())) walk(n);
-  return out;
-}
-
-/** "1 un." → 1 · "0,5 kg" → 0.5 · null si el ítem no está. */
-async function cantidad(screen: Screen, sku: string): Promise<number | null> {
-  const t = (await textos(screen)).find((x) => x.id === `cart-quantity-${sku}`);
-  if (!t) return null;
-  const m = /([\d.,]+)/.exec(t.t);
-  return m ? Number(m[1].replace(',', '.')) : null;
-}
-
-/** El monto que sigue a "Subtotal". */
-async function subtotal(screen: Screen): Promise<number> {
-  const t = await textos(screen);
-  const i = t.findIndex((x) => /^subtotal$/i.test(x.t));
-  return Number((t[i + 1]?.t ?? '').replace(/[^\d]/g, ''));
-}
-
-function item(screen: Screen, sku: string) {
-  return screen.getByTestId(`cart-item-${sku}`);
-}
-const mas = (screen: Screen, sku: string) => item(screen, sku).getByRole('button', { name: /^agregar una unidad/i });
-const menos = (screen: Screen, sku: string) => item(screen, sku).getByRole('button', { name: /^(quitar una unidad|eliminar)/i });
-const tacho = (screen: Screen, sku: string) => item(screen, sku).getByRole('button', { name: /^eliminar/i });
-
-/** Los botones del ítem se dibujan unos segundos después que el ítem: se espera a verlos antes de tocar. */
-async function tocar(screen: Screen, l: { waitFor(o: { state: 'visible'; timeout: number }): Promise<unknown>; tap(): Promise<unknown> }): Promise<void> {
-  // El carro se vuelve a dibujar tras cargar (el CTA muestra puntos de carga): el toque puede perder su
-  // objetivo, así que se reintenta mientras el error sea de "no encuentro el elemento".
-  for (let i = 0; ; i++) {
-    try {
-      await tol(() => l.waitFor({ state: 'visible', timeout: 40000 }));
-      await esperarCarroQuieto(screen);
-      await tol(() => l.tap());
-      return;
-    } catch (e) {
-      if (i >= 5 || !/no matching element|timed out/i.test(String(e))) throw e;
-      await pausa(3000);
-    }
-  }
-}
-
-async function esperarCantidad(screen: Screen, sku: string, valor: number | null, ms = 90000): Promise<number | null> {
-  const fin = Date.now() + ms;
-  let v: number | null = await cantidad(screen, sku);
-  while (Date.now() < fin && v !== valor) {
-    await pausa(1500);
-    v = await cantidad(screen, sku);
-  }
-  await esperarCarroQuieto(screen);
-  return v;
-}
-
-/**
- * Mientras el carro recalcula, el botón "Continuar" (`cart-checkout`) queda en `busy` y la app ignora los
- * toques: se espera a que deje de estarlo antes de interactuar.
- */
-async function esperarCarroQuieto(screen: Screen, ms = 90000): Promise<void> {
-  const ini = Date.now();
-  const fin = ini + ms;
-  while (Date.now() < fin) {
-    const c = (await textos(screen)).find((x) => x.id === 'cart-checkout');
-    if (!c || !/busy/i.test(c.t)) { if (Date.now() - ini > 3000) console.log(`CARRO_OCUPADO ${((Date.now() - ini) / 1000).toFixed(1)} s`); return; }
-    await pausa(1500);
-  }
-  console.log(`CARRO_OCUPADO >${(ms / 1000).toFixed(0)} s (no terminó)`);
-}
-
-/** El carro muestra un esqueleto gris mientras carga: espera a ver un ítem o el estado vacío. */
-async function esperarCarroCargado(screen: Screen, ms = 90000): Promise<boolean> {
-  const ini = Date.now();
-  const fin = ini + ms;
-  while (Date.now() < fin) {
-    const t = await textos(screen);
-    if (t.some((x) => /^cart-item-/.test(x.id) || /^(reemplazar|faltantes: )/i.test(x.t))) { console.log(`CARRO_CARGADO ${((Date.now() - ini) / 1000).toFixed(1)} s`); await esperarCarroQuieto(screen); return true; }
-    if (t.some((x) => /tu carro est[áa] vac[íi]o/i.test(x.t))) return false;
-    await pausa(2000);
-  }
-  throw new Error('el carro no terminó de cargar en 90 s');
-}
-
-/** App abierta con los datos que ya tiene (dirección fijada), sin ítems en el carro. */
-async function reabrirYVaciar(screen: Screen, device: any, bundleId: string, p: Plataforma): Promise<void> {
-  await device.terminateApp(bundleId);
-  await device.launchApp(bundleId);
-  const tabs = new TabBar(screen, p);
-  await esperarTabBar(tabs);
-  await pausa(3000);
-  // El botón flotante del carro tarda en aparecer tras abrir la app: sin esperarlo se daría por vacío un carro que no lo está.
-  await tol(() => tabs.floatingPill.waitFor({ state: 'visible', timeout: 20000 })).catch(() => {});
-  if (!(await tol(() => tabs.floatingPill.isVisible({ timeout: 2000 })))) return;
-  await abrirCarro(screen, p);
-  if (!(await esperarCarroCargado(screen))) { await tol(() => disp.volver()); return; }
-  // Con 1 unidad el control es "Eliminar <nombre>"; con más, "Quitar una unidad de <nombre>".
-  // Tras cada toque la lista vuelve a mostrar el esqueleto: el carro solo se da por vacío cuando aparece
-  // "¡Tu carro está vacío!", nunca porque no se vea ningún botón.
-  for (let i = 0; i < 40; i++) {
-    if (!(await esperarCarroCargado(screen))) break;
-    const b = screen.getByRole('button', { name: /^(eliminar( |$)|quitar una unidad)/i }).first();
-    try {
-      await tol(() => b.tap());
-    } catch (e) {
-      if (!/no matching element|timed out/i.test(String(e))) throw e;
-    }
-    await pausa(2000);
-  }
-  await tol(() => disp.volver());
-  await pausa(1500);
-}
-
-/** Deja el carro con [SKU, cantidad en unidades de "+"] y lo deja abierto. */
-async function armarCarro(screen: Screen, p: Plataforma, items: [string, number][]): Promise<CarroScreen> {
-  for (const [sku] of items) await paso(`agregar ${sku} desde la PDP`, () => agregarDesdePdp(screen, p, sku));
-  const carro = await paso('abrir el carro', () => abrirCarro(screen, p));
-  await paso('esperar a que cargue el carro', () => esperarCarroCargado(screen));
-  for (const [sku, n] of items) {
-    for (let i = 1; i < n; i++) {
-      await paso(`tocar + de ${sku}`, () => tocar(screen, mas(screen, sku)));
-      await paso(`esperar cantidad ${i + 1}`, async () => { await esperarCantidad(screen, sku, i + 1, 90000); });
-    }
-  }
-  return carro;
-}
+import { paso, pausa, textos, cantidad, subtotal, item, mas, menos, tacho, tocar, esperarCantidad, esperarCarroQuieto, esperarCarroCargado, reabrirYVaciar, armarCarro } from './support/carroEdicion';
 
 for (const PLATAFORMA of AMBAS) test.describe(`B2C-38 — Cantidad e ítems del carro (${PLATAFORMA})`, () => {
   test.describe.configure({ timeout: 600000 });
@@ -245,6 +107,122 @@ for (const PLATAFORMA of AMBAS) test.describe(`B2C-38 — Cantidad e ítems del 
     expect(await subtotal(screen), 'el subtotal se recalcula').toBeLessThan(antes);
     await carro.capturarEvidencia(cp);
   });
+  // Ítem no disponible ({SKU_NO_DISPONIBLE} sin stock en {TIENDA_SIN_STOCK}): retiro en la tienda, stock por
+  // OCAPI para agregarlo y stock 0 para que quede no disponible (ver support/noDisponibleApp.ts). Al terminar
+  // se restaura el registro de stock, se vacía el carro y la cuenta vuelve a despacho a {DIRECCION_DESPACHO_001}.
+  for (const [n, como] of [['011', 'el ícono de eliminar'], ['012', 'el swipe to delete']] as const) {
+    test(`TC-B2C38-APP-${n} · ${como === 'el ícono de eliminar' ? 'El ícono de eliminar' : 'El swipe to delete'} quita un ítem no disponible sin confirmación [Logueado] (${PLATAFORMA})`, { tag: '@otp' }, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+      const cp = `TC-B2C38-APP-${n}`;
+      const correo = token(testData, 'USER_AUTH_001')!.split('/')[0].trim();
+      const v = token(testData, 'SKU_VALID_001')!, nd = token(testData, 'SKU_NO_DISPONIBLE')!;
+      const tienda = token(testData, 'TIENDA_SIN_STOCK')!;
+      let estado: { lista: string; sku: string; previo: number | null } | undefined;
+      try {
+        await paso('iniciar sesión', async () => { await asegurarApp(screen); await sesion(screen, p, cp, correo, /Karl|Comprador/i); });
+        await paso(`retiro en ${tienda}`, () => retiroEn(screen, p, cp, correo, tienda));
+        await paso('vaciar el carro', () => reabrirYVaciar(screen, device, bundleId!, p));
+        const previo = await paso('stock para agregar (OCAPI)', () => darStock(tienda, nd, 50));
+        estado = { lista: LISTA_POR_TIENDA[tienda.toLowerCase()], sku: nd, previo };
+        await armarCarro(screen, p, [[v, 1], [nd, 1]]);
+        await paso('stock 0 (OCAPI)', () => dejarNoDisponible(screen, p, tienda, nd, previo));
+        const carro = await abrirMiCarro(screen, p);
+        await esperarCarroCargado(screen);
+        // El no disponible no publica `cart-item-<sku>`: se ubica por su texto («PRUEBA QA, NO COMPRAR» / «Faltantes:»).
+        const tarjetaNd = async () => (await nodos(screen)).find((x) => /PRUEBA QA, NO COMPRAR|^Faltantes: /i.test(x.label));
+        for (let i = 0; i < 6 && !(await tarjetaNd()); i++) { await screen.swipe('up'); await pausa(1500); }
+        const antes = await subtotal(screen);
+        await carro.capturarEvidencia(cp, 2, 'carro con el ítem no disponible');
+        expect((await textos(screen)).some((x) => /^faltantes: /i.test(x.t)), 'precondición: el ítem aparece como no disponible').toBe(true);
+        if (como === 'el ícono de eliminar') {
+          // En un no disponible el ícono es el texto «Eliminar» de su tarjeta (no el control −).
+          if (await tacho(screen, nd).isVisible().catch(() => false)) await tocar(screen, tacho(screen, nd));
+          else await tol(() => screen.getByText(/^eliminar$/i).first().tap());
+        } else {
+          const t0 = await tarjetaNd();
+          if (!t0) throw new Error('no se encuentra la tarjeta del ítem no disponible');
+          await disp.deslizar(950, t0.y + t0.h / 2, 250, t0.y + t0.h / 2, 400);
+          await pausa(1500);
+          await carro.capturarEvidencia(cp, 3, 'ítem no disponible deslizado');
+          let tocado = false;
+          for (const e of await screen.getByText(/^eliminar$/i).all()) {
+            const c = await e.boundingBox();
+            if (c.width > 150) { await tol(() => e.tap()); tocado = true; break; }
+          }
+          expect(tocado, 'el swipe revela el botón rojo «Eliminar»').toBe(true);
+        }
+        const q = await esperarCantidad(screen, nd, null);
+        await pausa(3000);
+        await carro.capturarEvidencia(cp, 5, 'carro tras eliminar el no disponible');
+        const t = await textos(screen);
+        const despues = await subtotal(screen);
+        test.info().annotations.push({ type: 'resumen', description: `subtotal antes ${antes} · después ${despues}` });
+        expect(q, `${nd} se elimina sin pedir confirmación`).toBeNull();
+        expect(t.some((x) => /PRUEBA QA, NO COMPRAR/.test(x.t) || /^faltantes: /i.test(x.t)), 'el ítem no disponible ya no está en el carro').toBe(false);
+        expect(t.some((x) => /¿Est[áa]s seguro|Confirmar eliminaci/i.test(x.t)), 'no se pide confirmación').toBe(false);
+        expect(await cantidad(screen, v), '{SKU_VALID_001} se mantiene').toBe(1);
+        expect(despues, 'el resumen de precios se muestra recalculado').toBeGreaterThan(0);
+        await carro.capturarEvidencia(cp);
+      } finally {
+        if (estado) await restaurarNoDisponible(estado).catch((e) => console.log(`RESTAURAR_STOCK_FALLO ${e}`));
+        await reabrirYVaciar(screen, device, bundleId!, p).catch(() => undefined);
+        await despachoA(screen, p, cp, correo, token(testData, 'DIRECCION_DESPACHO_001')!).catch((e) => console.log(`DESPACHO_FALLO ${e}`));
+      }
+    });
+  }
+
+  // Errores al modificar el carro: {HERRAMIENTA_PROXY_APP} = corte de red del emulador (modo avión por adb)
+  // justo antes de la acción, sobre {CART_ITEM_API_ENDPOINT}. La red se restaura siempre.
+  for (const [n, accion, codigo, texto, inicial] of [
+    ['013', 'eliminar', 'CRT-021', /No pudimos eliminar el producto del carro/i, 1],
+    ['014', 'sumar', 'CRT-022', /No pudimos sumar el producto a tu carro/i, 1],
+    ['015', 'restar', 'CRT-023', /No pudimos disminuir la cantidad de tu producto/i, 2],
+  ] as const) {
+    test(`TC-B2C38-APP-${n} · Un error al ${accion} muestra el toast ${codigo} y el carro no cambia [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+      const cp = `TC-B2C38-APP-${n}`;
+      const v = token(testData, 'SKU_VALID_001')!, u = token(testData, 'SKU_UNITARIO')!;
+      const objetivo = n === '013' ? u : v;
+      await paso('vaciar el carro', () => reabrirYVaciar(screen, device, bundleId!, p));
+      const carro = await armarCarro(screen, p, n === '013' ? [[v, 1], [u, 1]] : [[v, inicial]]);
+      expect(await esperarCantidad(screen, objetivo, inicial), `precondición: ${objetivo} x${inicial}`).toBe(inicial);
+      const antes = await subtotal(screen);
+      await carro.capturarEvidencia(cp, 2, `carro con ${objetivo} x${inicial}`);
+      const control = accion === 'eliminar' ? tacho(screen, objetivo) : accion === 'sumar' ? mas(screen, objetivo) : menos(screen, objetivo);
+      await tol(() => control.waitFor({ state: 'visible', timeout: 40000 }));
+      await esperarCarroQuieto(screen);
+      try {
+        await cortarRed();
+        await tol(() => control.tap());
+        // Se espera cualquier toast de error del carro y después se compara su texto y su código: si la app
+        // muestra otro, falla enseguida con el texto real en vez de agotar la espera.
+        const cualquiera = screen.getByText(/No pudimos/i).first();
+        const aparecio = await cualquiera.waitFor({ state: 'visible', timeout: 60000 }).then(() => true, () => false);
+        await carro.capturarEvidencia(cp, 4, aparecio ? 'toast de error' : 'sin toast tras 60 s sin red');
+        const leidos = (await textos(screen)).filter((x) => /No pudimos|CRT-/i.test(x.t)).map((x) => x.t);
+        test.info().annotations.push({ type: 'toast', description: leidos.join(' | ') || '(ninguno)' });
+        expect(aparecio, `se muestra un toast de error (${codigo}) en 60 s sin red`).toBe(true);
+        expect.soft(leidos.join(' '), `el toast dice el mensaje de ${codigo}`).toMatch(texto);
+        const toast = screen.getByText(/No pudimos/i).first();
+        expect.soft(leidos.some((x) => x.includes(codigo)), `el toast muestra el código [${codigo}]`).toBe(true);
+        await pausa(5000);
+        await expect(toast, 'el toast sigue visible a los 5 s (cierre manual)').toBeVisible();
+        await carro.capturarEvidencia(cp, 5, 'toast visible a los 5 s');
+        // La X del toast, no la del aviso «¡Solo te faltan…!» que también está arriba: la más cercana al toast.
+        const ns = await nodos(screen);
+        const tn = ns.find((x) => /No pudimos/i.test(x.label));
+        const x = ns.filter((b) => b.type === 'Button' && /^(cerrar|close)/i.test(b.label)).sort((a, b) => Math.abs(a.y - (tn?.y ?? 0)) - Math.abs(b.y - (tn?.y ?? 0)))[0];
+        if (!x) throw new Error('el toast no muestra la X de cierre');
+        await disp.tocarNodo(x);
+        await pausa(1500);
+        await expect(toast, 'la X cierra el toast').toBeHidden({ timeout: 10000 });
+        expect(await cantidad(screen, objetivo), `la cantidad de ${objetivo} no cambia`).toBe(inicial);
+        expect(await subtotal(screen), 'el total no se actualiza').toBe(antes);
+        await carro.capturarEvidencia(cp, 6, 'carro sin cambios tras cerrar el toast');
+      } finally {
+        await restaurarRed();
+      }
+    });
+  }
+
   // El pesable {SKU_PESABLE} (mangos granel 500 g) se cuenta en «un.»: cada unidad son 0,5 kg y el precio c/u es el de 0,5 kg.
   test(`TC-B2C38-APP-004 · El + de un producto pesable suma 0,5 kg y actualiza el precio según el peso [Guest] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
     const cp = 'TC-B2C38-APP-004';
@@ -402,54 +380,4 @@ for (const PLATAFORMA of AMBAS) test.describe(`B2C-38 — Cantidad e ítems del 
     if ((await textos(screen)).some((x) => /Autenticaci[oó]n requerida/.test(x.t))) throw new Error('cambiar de tienda pidió un OTP');
   }
 
-  /** Deja a la cuenta con {SKU_VALID_001} y {SKU_NO_DISPONIBLE} en el carro y la tienda activa sin stock del segundo. */
-  async function carroConNoDisponible(screen: Screen, device: any, bundleId: string, p: Plataforma, testData: any, cp: string): Promise<CarroScreen> {
-    const v = token(testData, 'SKU_VALID_001')!, nd = token(testData, 'SKU_NO_DISPONIBLE')!;
-    const correo = token(testData, 'USER_AUTH_001')!.split('/')[0].trim();
-    await paso('iniciar sesión', async () => { await asegurarApp(screen); await sesion(screen, p, cp, correo, /Karl|Comprador/i); });
-    await paso('vaciar el carro', () => reabrirYVaciar(screen, device, bundleId, p));
-    await paso('agregar los productos', async () => { await agregarDesdePdp(screen, p, v); await agregarDesdePdp(screen, p, nd); });
-    await paso('cambiar a la tienda sin stock', () => cambiarATienda(screen, p, token(testData, 'TIENDA_SIN_STOCK')!));
-    const carro = await paso('abrir el carro', () => abrirCarro(screen, p));
-    await paso('esperar a que cargue el carro', () => esperarCarroCargado(screen));
-    return carro;
-  }
-
-  test.skip(`TC-B2C38-APP-011 · El ícono de eliminar quita un ítem no disponible sin confirmación [Logueado] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
-    const cp = 'TC-B2C38-APP-011';
-    const v = token(testData, 'SKU_VALID_001')!;
-    const carro = await carroConNoDisponible(screen, device, bundleId!, p, testData, cp);
-    await expect(screen.getByText(/^faltantes: /i).first(), 'precondición: el ítem aparece como no disponible').toBeVisible();
-    await carro.capturarEvidencia(cp, 3, 'carro con un ítem no disponible');
-    await tol(() => screen.getByText(/^eliminar$/i).first().tap());
-    await pausa(3000);
-    await esperarCarroQuieto(screen);
-    await carro.capturarEvidencia(cp, 5, 'carro tras eliminar el ítem no disponible');
-    expect((await textos(screen)).some((x) => /^faltantes: /i.test(x.t)), 'el ítem no disponible se elimina sin confirmación').toBe(false);
-    expect(await cantidad(screen, v), '{SKU_VALID_001} se mantiene').toBe(1);
-    await carro.capturarEvidencia(cp);
-  });
-
-  test.skip(`TC-B2C38-APP-012 · El swipe to delete quita un ítem no disponible sin confirmación [Logueado] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
-    const cp = 'TC-B2C38-APP-012';
-    const v = token(testData, 'SKU_VALID_001')!, nd = token(testData, 'SKU_NO_DISPONIBLE')!;
-    const carro = await carroConNoDisponible(screen, device, bundleId!, p, testData, cp);
-    await expect(screen.getByText(/^faltantes: /i).first(), 'precondición: el ítem aparece como no disponible').toBeVisible();
-    await carro.capturarEvidencia(cp, 3, 'carro con un ítem no disponible');
-    await tol(() => item(screen, nd).swipe({ direction: 'left' }));
-    await pausa(1500);
-    await carro.capturarEvidencia(cp, 4, 'ítem deslizado');
-    let tocado = false;
-    for (const e of await screen.getByText(/^eliminar$/i).all()) {
-      const c = await e.boundingBox();
-      if (c.width > 150) { await tol(() => e.tap()); tocado = true; break; }
-    }
-    expect(tocado, 'el swipe revela el botón rojo «Eliminar»').toBe(true);
-    await pausa(3000);
-    await esperarCarroQuieto(screen);
-    await carro.capturarEvidencia(cp, 6, 'carro tras el swipe');
-    expect((await textos(screen)).some((x) => /^faltantes: /i.test(x.t)), 'el ítem no disponible se elimina sin confirmación').toBe(false);
-    expect(await cantidad(screen, v), '{SKU_VALID_001} se mantiene').toBe(1);
-    await carro.capturarEvidencia(cp);
-  });
 });

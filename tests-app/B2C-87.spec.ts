@@ -10,6 +10,8 @@ import * as disp from './support/dispositivo';
 import { sesion } from './support/sesionOtp';
 import { tolerante } from './support/tolerante';
 import { MiCuentaScreen } from './pages/MiCuentaScreen';
+import { arrancarInvitado } from './support/entregaApp';
+import type { OrdenFiltrosModal } from './pages/OrdenFiltrosModal';
 
 /**
  * B2C-87 — Ordenamiento de listados en la app (modal "Selecciona tus filtros" → "Ordena tus
@@ -53,7 +55,7 @@ async function abrirSrp(screen: Screen, p: Plataforma, termino: string): Promise
   await tabs.tapBuscar();
   const buscar = await new BuscarScreen(screen, p).waitUntilReady();
   const srp = await buscar.buscar(termino);
-  await expect(buscar.resultadoPara(termino)).toBeVisible({ timeout: 15000 });
+  await tolerante(() => expect(buscar.resultadoPara(termino)).toBeVisible({ timeout: 15000 }), 4);
   return { srp, buscar };
 }
 
@@ -351,7 +353,27 @@ async function abrirPlpN3EnFila(screen: Screen, p: Plataforma, url: string): Pro
   return plp;
 }
 
-const contar = async (l: ListadoScreen) => Number(((await l.cantidad.getText()) || '').match(/\d+/)?.[0] ?? NaN);
+/** "Ordena tus productos" a la vista y las opciones de ORDEN_ESPERADO que se ven, sin deslizar el carrusel. */
+async function seccionOrden(screen: Screen, modal: OrdenFiltrosModal): Promise<string[]> {
+  await expect(modal.seccionOrden, 'sección "Ordena tus productos"').toBeVisible();
+  const vistas: string[] = [];
+  for (const o of ORDEN_ESPERADO) if (await screen.getByText(o, { exact: true }).first().isVisible({ timeout: 800 }).catch(() => false)) vistas.push(o);
+  return vistas;
+}
+
+/** Abre un listado por su URL del storefront como App Link y espera el ícono de filtros. */
+async function abrirPorEnlace(screen: Screen, p: Plataforma, url: string): Promise<ListadoScreen> {
+  // En el emulador, `device.openUrl` tira el agente (WebSocket closed): en Android va por `am start`.
+  if (p === 'android') disp.adbShell(`am start -a android.intent.action.VIEW -d '${url}'`);
+  else await disp.abrirEnlace(url);
+  const l = new ListadoScreen(screen, p);
+  await tolerante(() => l.iconoFiltros.waitFor({ state: 'visible', timeout: 30000 }), 6);
+  await tolerante(() => l.cantidad.waitFor({ state: 'visible', timeout: 30000 }), 6);
+  await pausa87(3000);
+  return l;
+}
+
+const contar = async (l: ListadoScreen) => Number(((await tolerante(() => l.cantidad.getText(), 4).catch(() => '')) || '').match(/\d+/)?.[0] ?? NaN);
 
 for (const plataforma of ['Android'] as const) {
   test.describe(`B2C-87 — Ordenamiento, pendientes 2026-11-16 (${plataforma})`, () => {
@@ -378,14 +400,25 @@ for (const plataforma of ['Android'] as const) {
       const { srp } = await abrirSrp(screen, p, dato(testData, 'SEARCH_TERM_001'));
       modal = await srp.abrirFiltros();
       await modal.waitUntilReady();
-      const opSrp = (await modal.opciones()).map((o) => o.nombre);
+      // En la SRP, recorrer el carrusel de opciones tira el agente del emulador (WebSocket closed):
+      // se verifican la sección y las opciones a la vista sin deslizarlo.
+      const opSrp = await seccionOrden(screen, modal);
       await modal.capturarEvidencia(cp, 12, 'SRP - Ordena tus productos');
 
-      for (const [donde, op] of [['PLP N2', opN2], ['PLP N3', opN3], ['SRP', opSrp]] as const) {
-        expect.soft(op.length, `${donde}: "Ordena tus productos" con opciones (${op.join(' / ')})`).toBeGreaterThan(0);
+      await modal.cerrarConX();
+
+      // Colección: la app abre {COLECCION_URL} como App Link (dominio del storefront de DEV).
+      const col = await abrirPorEnlace(screen, p, dato(testData, 'COLECCION_URL'));
+      await col.capturarEvidencia(cp, 14, 'Colección');
+      modal = await col.abrirFiltros();
+      await modal.waitUntilReady();
+      const opCol = await seccionOrden(screen, modal);
+      await modal.capturarEvidencia(cp, 16, 'Colección - Ordena tus productos');
+
+      for (const [donde, op] of [['PLP N2', opN2], ['PLP N3', opN3], ['SRP', opSrp], ['Colección', opCol]] as const) {
+        test.info().annotations.push({ type: donde, description: op.join(' / ') });
+        expect.soft(op.length, `${donde}: "Ordena tus productos" con opciones de ordenamiento (${op.join(' / ')})`).toBeGreaterThan(0);
       }
-      expect(test.info().errors, 'N2, N3 y SRP muestran "Ordena tus productos"').toHaveLength(0);
-      throw new Error(`PRECONDICION_NO_DISPONIBLE: {COLECCION_URL} (${dato(testData, 'COLECCION_URL')}) responde "No encontramos esta página" en DEV y la app no tiene una colección equivalente a la que navegar`);
     });
 
     test(`TC-B2C87-APP-012 · Cambiar el orden mantiene el filtro de marca activo y la cantidad de productos [Guest] (${plataforma})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
@@ -452,6 +485,95 @@ for (const plataforma of ['Android'] as const) {
       expect(error, 'no se muestra ningún mensaje de error').toBe(false);
       expect(marcadas, '"Pensados para ti" sigue marcado').toEqual(['Pensados para ti']);
       expect(pensados.map((x) => x.sku), `mismos 10 primeros que con Recomendado (Recomendado: ${listar(recomendado)})`).toEqual(recomendado.map((x) => x.sku));
+    });
+
+    test(`TC-B2C87-APP-015 · El producto patrocinado conserva su posición destacada al cambiar el orden [Guest] (${plataforma})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+      const cp = 'TC-B2C87-APP-015';
+      const SKU = dato(testData, 'SKU_PATROCINADO');
+      await comoInvitado(screen, device, bundleId!, p);
+      const plp = await abrirPorEnlace(screen, p, dato(testData, 'PLP_URL_PATROCINADO'));
+      await plp.capturarEvidencia(cp, 2, 'PLP de {PLP_URL_PATROCINADO}');
+      const antes = await plp.leerProductos(60);
+      const pos = antes.findIndex((x) => x.sku === SKU);
+      test.info().annotations.push({ type: 'antes', description: `${SKU} en la posición ${pos + 1} de ${antes.length} | ${listar(antes)}` });
+      if (pos < 0) throw new Error(`PRECONDICION_NO_DISPONIBLE: {SKU_PATROCINADO} (${SKU}) no aparece en los primeros ${antes.length} productos de {PLP_URL_PATROCINADO}`);
+      const modal = await plp.abrirFiltros();
+      await modal.waitUntilReady();
+      await modal.elegir('Precio más bajo');
+      await modal.confirmar();
+      await expect(modal.titulo).not.toBeVisible();
+      await pausa87(3000);
+      await plp.capturarEvidencia(cp, 9, 'PLP ordenada por Precio más bajo');
+      const despues = await plp.leerProductos(60);
+      test.info().annotations.push({ type: 'después', description: listar(despues) });
+      expect(despues.findIndex((x) => x.sku === SKU), `${SKU} mantiene su posición destacada (${pos + 1}.ª)`).toBe(pos);
+      const resto = despues.filter((x) => x.sku !== SKU);
+      expect(ascendente(precios(resto)), `el resto queda de menor a mayor precio de venta (${listar(resto)})`).toBe(true);
+    });
+
+    test(`TC-B2C87-APP-026 · Precio más alto en la SRP ordena de forma descendente por precio de venta [Guest] (${plataforma})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+      const cp = 'TC-B2C87-APP-026';
+      const termino = dato(testData, 'SEARCH_TERM_001');
+      await comoInvitado(screen, device, bundleId!, p);
+      const { srp, buscar } = await abrirSrp(screen, p, termino);
+      await srp.capturarEvidencia(cp, 2, `SRP de «${termino}»`);
+      const total = await contar(srp);
+      const modal = await srp.abrirFiltros();
+      await modal.waitUntilReady();
+      await modal.elegir('Precio más alto');
+      await modal.capturarEvidencia(cp, 6, 'Precio más alto marcado');
+      await modal.confirmar();
+      await expect(modal.titulo).not.toBeVisible();
+      await pausa87(3000);
+      await tolerante(() => expect(buscar.resultadoPara(termino), 'sigue la búsqueda activa').toBeVisible(), 4);
+      if (!Number.isNaN(total)) expect(await contar(srp), 'misma cantidad de resultados').toBe(total);
+      const lista = await srp.leerProductos(12);
+      await srp.capturarEvidencia(cp, 8, 'SRP ordenada por Precio más alto');
+      expect(descendente(precios(lista)), `resultados de mayor a menor precio de venta (${listar(lista)})`).toBe(true);
+    });
+
+    test(`TC-B2C87-APP-027 · Más vendido en la SRP ordena según el ranking de ventas de SFCC [Guest] (${plataforma})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+      const cp = 'TC-B2C87-APP-027';
+      const termino = dato(testData, 'SEARCH_TERM_001');
+      const ranking = dato(testData, 'RANKING_MAS_VENDIDOS_SRP_REF').split(',').map((x) => x.trim()).filter(Boolean);
+      await comoInvitado(screen, device, bundleId!, p);
+      const { srp } = await abrirSrp(screen, p, termino);
+      await srp.capturarEvidencia(cp, 2, `SRP de «${termino}»`);
+      const modal = await srp.abrirFiltros();
+      await modal.waitUntilReady();
+      await modal.elegir('Más vendido');
+      await modal.confirmar();
+      await expect(modal.titulo).not.toBeVisible();
+      await pausa87(3000);
+      const lista = await srp.leerProductos(ranking.length + 4);
+      await srp.capturarEvidencia(cp, 8, 'SRP ordenada por Más vendido');
+      test.info().annotations.push({ type: 'orden', description: `obtenido: ${lista.map((x) => x.sku).join(', ')} | referencia: ${ranking.join(', ')}` });
+      expect(lista.slice(0, ranking.length).map((x) => x.sku), 'el orden coincide con {RANKING_MAS_VENDIDOS_SRP_REF}').toEqual(ranking);
+    });
+
+    test(`TC-B2C87-APP-028 · Pensados para ti con invitado sin historial ordena como Recomendado sin error [Guest] (${plataforma})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+      const cp = 'TC-B2C87-APP-028';
+      // App con los datos borrados: invitado sin sesión ni navegación previa.
+      await arrancarInvitado(screen, device, bundleId!, p);
+      const plp = await abrirPlpN2(screen, p, dato(testData, 'CATEGORY_N2_URL'));
+      const recomendado = await plp.leerProductos(10);
+      await plp.capturarEvidencia(cp, 3, 'PLP N2 con Recomendado');
+      const modal = await plp.abrirFiltros();
+      await modal.waitUntilReady();
+      await modal.elegir('Pensados para ti');
+      await modal.confirmar();
+      await expect(modal.titulo).not.toBeVisible();
+      await pausa87(3000);
+      const pensados = await plp.leerProductos(10);
+      await plp.capturarEvidencia(cp, 7, 'PLP N2 con Pensados para ti');
+      const error = await screen.getByText(/Tuvimos un problema|Error PLP|Reintentar/i).first().isVisible({ timeout: 1500 }).catch(() => false);
+      const reabierto = await plp.abrirFiltros();
+      await reabierto.waitUntilReady();
+      const marcadas = await reabierto.marcadas();
+      await reabierto.capturarEvidencia(cp, 9, 'Pensados para ti sigue marcado');
+      expect(error, 'no se muestra ningún mensaje de error').toBe(false);
+      expect(marcadas, '"Pensados para ti" sigue marcado').toEqual(['Pensados para ti']);
+      expect(pensados.map((x) => x.sku), `mismos 10 primeros que con Recomendado (Recomendado: ${listar(recomendado)}; Pensados: ${listar(pensados)})`).toEqual(recomendado.map((x) => x.sku));
     });
   });
 }
