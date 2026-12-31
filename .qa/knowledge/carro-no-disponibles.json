@@ -1,7 +1,7 @@
 {
   "flow": "carro-no-disponibles",
   "version": 2,
-  "last_updated": "2026-12-29",
+  "last_updated": "2026-12-31",
   "description": "Carro (/cart) con ítems no disponibles (B2C-37 CA3–CA6, B2C-39, B2C-40). POM tests/pages/CarroSecciones.ts; casos en tests/B2C-37.spec.ts (prepararNoDisponible).",
   "source": {
     "suite": "B2C-39",
@@ -100,7 +100,10 @@
     "2026-12-14 (B2C-46 M-001/003/004): el carro va ~30 s atrás de la PDP con los cambios de allocation de BM. Si se entra al carro apenas la PDP muestra stock tras reponer, el carro sigue en «Pronto disponible» y no muestra «Están de vuelta» (falló 2 de 4 veces en Mobile; Desktop pasó). Con 45 s extra tras la PDP pasó. Restaurar: 674797-UN allocation 0, 037972-KG 999; la cuenta comprador vuelve a «Casa» (Calle Uno 23) eligiendo la guardada en el modal de entrega.",
     "2026-12-29 APP (versionCode 9): con 1 disponible + 1 no disponible la sección de disponibles carga EXPANDIDA y sin «Mostrar más» (bug B2C-1886); con 6 disponibles sí colapsa en carrusel + «Mostrar más», pero las 6 miniaturas caben en Pixel 4 y no hay «+N» (TC-B2C37-APP-008 Bloqueado Data: faltan SKUs en {SKUS_CARRUSEL}).",
     "2026-12-29 APP: el flujo BM de stock 0 (smu-inv-uni-333 allocation 50, agregar en retiro Los Leones, allocation 0 + invalidar page cache y CDN) dejó el ítem en «Productos no disponibles» en ~1,5 min. El registro de QA-B2C35-01 en 333 ya existía (allocation original 0).",
-    "2026-12-30 (B2C-38 APP 011/012): no disponible en la app sin BM: tests-app/support/noDisponibleApp.ts (retiroEn {TIENDA_SIN_STOCK} → darStock por OCAPI smu-inv-uni-333 = 50 → agregar → dejarNoDisponible = 0; restaurar en finally). El carro lo muestra al instante (sin invalidar caché). El no disponible NO publica cart-item-<sku>: ubicarlo por «PRUEBA QA, NO COMPRAR»/«Faltantes:»; su eliminar es el texto «Eliminar» de la tarjeta y el swipe revela un botón «Eliminar» ancho (>150 px). Sin red (modo avión), el tacho con 1 unidad muestra CRT-023 en vez de CRT-021 (B2C-1899). Bajo el mínimo de compra el CTA dice «Mínimo de compra 0.000» y no se debe esperar a que deje de estar busy (esperarCarroQuieto)."
+    "2026-12-30 (B2C-38 APP 011/012): no disponible en la app sin BM: tests-app/support/noDisponibleApp.ts (retiroEn {TIENDA_SIN_STOCK} → darStock por OCAPI smu-inv-uni-333 = 50 → agregar → dejarNoDisponible = 0; restaurar en finally). El carro lo muestra al instante (sin invalidar caché). El no disponible NO publica cart-item-<sku>: ubicarlo por «PRUEBA QA, NO COMPRAR»/«Faltantes:»; su eliminar es el texto «Eliminar» de la tarjeta y el swipe revela un botón «Eliminar» ancho (>150 px). Sin red (modo avión), el tacho con 1 unidad muestra CRT-023 en vez de CRT-021 (B2C-1899). Bajo el mínimo de compra el CTA dice «Mínimo de compra 0.000» y no se debe esperar a que deje de estar busy (esperarCarroQuieto).",
+    "2026-12-31 (B2C-46 APP 008, Pixel 4): restock parcial por OCAPI (664044-UN en smu-inv-uni-333: 50 → 10 un. al carro → 0 → 5): al volver a entrar al carro la app muestra el modal «Están de vuelta» con «5 un.» y «Entendido» en ~2 min tras fijar el stock. Detrás del modal el carro muestra el ítem en disponibles con «10 un.» y «Máx» (comportamiento del carro tras el restock parcial: B2C-47).",
+    "2026-12-31 (B2C-46 APP): con el modal «Están de vuelta» encima, CarroScreen.waitUntilReady falla (ancla tapada): abrir el carro tolerando ese error y mirar el modal. En el carro, CARRO_OCUPADO >20 s es normal mientras la app reevalúa stock.",
+    "2026-12-31 (B2C-46 APP): logueado, sin restock (005) o sin no disponibles (006) no aparece el modal. Volver la cuenta a despacho tras un retiro pide OTP aunque el carro esté vacío."
   ],
   "page_objects": {
     "exists": true,
@@ -125,6 +128,11 @@
       "date": "2026-12-14",
       "suite": "B2C-39 WEB",
       "result": "18 Aprobado, 2 Bloqueado Data (invitado)"
+    },
+    {
+      "date": "2026-12-31",
+      "suite": "B2C-46 APP",
+      "result": "Android: 005, 006 y 008 Aprobado (005 terminado a mano tras corte por memoria)"
     }
   ]
 }

@@ -4,7 +4,10 @@
   "last_updated": "2026-12-14",
   "description": "Instrucciones al picker en un ítem del carro (B2C-45): modal nuevo/edición, nota en el shelf, eliminar y errores CRT-026/027/075.",
   "source": "B2C-45 WEB (SP2), corrida 2026-12-14",
-  "navigation": { "entry": "{CART_URL}", "page_object": "tests/pages/InstruccionesModal.ts" },
+  "navigation": {
+    "entry": "{CART_URL}",
+    "page_object": "tests/pages/InstruccionesModal.ts"
+  },
   "network": {
     "guardar_editar_borrar": "PATCH .../mobify/proxy/api/checkout/shopper-baskets/v2/organizations/f_ecom_bmkg_dev/baskets/<id>/items/<itemId> con body {productId, quantity, c_instructions}. Agregar, editar y borrar usan el mismo PATCH (borrar manda c_instructions vacío).",
     "token": "{COMENTARIO_API_ENDPOINT} = patrón genérico de ítems del carro (*://.../baskets/*/items/*). Antes del 2026-12-14 apuntaba por error a shopper-customers/.../addresses de un cliente."
@@ -13,7 +16,16 @@
     "Para provocar CRT-026/027/075 se aborta SOLO el PATCH cuyo body lleva c_instructions (bloquearComentario en B2C-45.spec.ts); bloquear todo el patrón rompería también los cambios de cantidad. WebKit necesita serviceWorkers:'block' para que page.route intercepte.",
     "Los toasts de error (CRT-026 «No pudimos agregar tu comentario. Vuelve a intentarlo.», CRT-027 «No pudimos eliminar tu comentario. Inténtalo nuevamente.», CRT-075 «No pudimos editar tu comentario. Inténtalo nuevamente.») son role=status, siguen visibles a los 5 s y se cierran con su X; el modal se cierra igual.",
     "La nota del shelf se muestra completa hasta 30 caracteres («Nota: <texto>») y truncada con «…» si es más larga. {TEXTO_INSTRUCCION_001} = «Dejar en conserjería» (20) desde 2026-12-14; {TEXTO_INSTRUCCION_LARGO} cubre el truncado (D/M-005).",
-    "El CTA del modal nuevo se llama «Agregar comentario» (la planilla dice «Agregar»). Vaciar el carro borra las instrucciones."
+    "El CTA del modal nuevo se llama «Agregar comentario» (la planilla dice «Agregar»). Vaciar el carro borra las instrucciones.",
+    "2026-12-31 (B2C-45 APP Android): toast de éxito al agregar = «Tu instrucción fue agregada con éxito.» (con punto final; el TC no lo lleva). Toasts de error: CRT-026 agregar, CRT-075 editar, CRT-027 eliminar, persisten hasta la X.",
+    "2026-12-31: error inducido con modo avión (redApp.cortarRed) justo antes de Agregar/Confirmar/Sí, eliminar; el toast llega en <30 s. Con el proxy Wi-Fi 34.48.62.36:32020 del AVD el guardado fallaba SIEMPRE (CRT-026 falso): verificar Proxy settings NONE.",
+    "2026-12-31: con el AVD a 2 núcleos y 1,5 GB, la primera búsqueda tras el login puede tardar >30 s en pintar product-results-ready-<sku>; carroLogueado reintenta una vez."
   ],
-  "history": [ { "date": "2026-12-14", "suite": "B2C-45 WEB", "result": "8 Bloqueado Data -> 8 Aprobado (004, 012, 013, 014 D/M)" } ]
+  "history": [
+    {
+      "date": "2026-12-14",
+      "suite": "B2C-45 WEB",
+      "result": "8 Bloqueado Data -> 8 Aprobado (004, 012, 013, 014 D/M)"
+    }
+  ]
 }

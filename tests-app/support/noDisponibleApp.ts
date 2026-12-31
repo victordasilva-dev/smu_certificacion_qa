@@ -78,8 +78,14 @@ export async function retiroEn(screen: any, p: any, cp: string, correo: string, 
     fila = (await nodos(screen)).find((x) => x.label.toLowerCase().startsWith(`${tienda.toLowerCase()}.`));
   }
   if (!fila) throw BD(`el buscador de tiendas no muestra ${tienda}`);
-  await disp.tocarFijo(Math.round(fila.x + fila.w / 2), Math.round(fila.y + 40));
-  await dormir(2000);
+  // Con el teclado abierto, el primer toque solo lo cierra (Pixel 4, 2026-12-31): se toca hasta que la
+  // fila quede seleccionada y «Confirmar tienda» se habilite. La fila se vuelve a leer por si se movió.
+  for (let i = 0; i < 3; i++) {
+    const f = (await nodos(screen)).find((x) => x.label.toLowerCase().startsWith(`${tienda.toLowerCase()}.`)) ?? fila;
+    await disp.tocarFijo(Math.round(f.x + f.w / 2), Math.round(f.y + Math.min(40, f.h / 2)));
+    await dormir(2000);
+    if (await screen.getByRole('button', { name: 'Confirmar tienda' }).isEnabled().catch(() => false)) break;
+  }
   await tol(() => screen.getByRole('button', { name: 'Confirmar tienda' }).tap());
   await dormir(3000);
   await confirmarCambio(screen, cp, correo, desde);

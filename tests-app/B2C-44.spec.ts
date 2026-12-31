@@ -11,7 +11,7 @@ import { tolerante } from './support/tolerante';
  * {DIRECCION_DESPACHO_001} fijada, porque un invitado sin dirección no puede agregar), lo abre y
  * revisa el ítem (`cart-item-<sku>`) o la tarjeta de subtotales.
  *
- * Sin `test()`: APP-010 ({SKU_NXM_Y_UNIPAY} sin valor en el Excel de data).
+ * APP-009/010/012 (2026-12-31): data del plan con c_unipayPrice por OCAPI y la promo QA-PROMO-B2C44-PESABLE.
  */
 const BD = (m: string) => new Error(`PRECONDICION_NO_DISPONIBLE: ${m}`);
 const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -174,8 +174,6 @@ test.describe('B2C-44 — Shelf del ítem y subtotales del carro (Android)', () 
   // --- Casos que dependen de un precio Unipay vigente: se comprueba en vivo si el SKU lo muestra ---
   for (const [n, k, titulo] of [
     ['008', 'SKU_UNIPAY_001', 'Un ítem con precio Unipay muestra el precio regular y el tag Unipay'],
-    ['009', 'SKU_PCT_Y_UNIPAY', 'Un ítem con descuento y promoción de medio de pago muestra ambas en orden'],
-    ['012', 'SKU_PESABLE_PCT_Y_UNIPAY', 'Con descuento y medio de pago el PPUM se muestra en ambos precios'],
   ] as const) {
     test(`TC-B2C44-APP-${n} · ${titulo} [Guest] (Android)`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
       const cp = `TC-B2C44-APP-${n}`;
@@ -185,9 +183,51 @@ test.describe('B2C-44 — Shelf del ítem y subtotales del carro (Android)', () 
       await carro.capturarEvidencia(cp);
       const precios = it.filter((x) => /^\$[\d.]+( c\/u)?$/.test(x.label));
       if (precios.length < 2) throw BD(`{${k}} muestra un solo precio (${precios.map((x) => x.label).join(', ')}): no tiene promo de medio de pago vigente`);
-      if (n === '012') expect(it.filter((x) => /^\(\$[\d.]+ x [^)]+\)$/.test(x.label)).length, 'PPUM en ambos precios').toBeGreaterThanOrEqual(2);
     });
   }
+
+  // --- 009 / 010 / 012: promo del producto + promo Unipay en el mismo ítem (data del plan 2026-12-31:
+  // c_unipayPrice por OCAPI y QA-PROMO-B2C44-PESABLE 10% a 037972-KG). Se leen los nodos del ítem en
+  // orden vertical y se comprueba cada elemento del esperado; la lista literal va en la anotación.
+  const PRECIO = /^\$[\d.]+( c\/u)?$/;
+  const PPUM = /^\(\$[\d.]+ x [^)]+\)$/;
+  const UNIPAY = /unipay/i;
+  for (const [n, k, titulo] of [
+    ['009', 'SKU_PCT_Y_UNIPAY', 'Un ítem con descuento y promoción de medio de pago muestra ambas en orden'],
+    ['010', 'SKU_NXM_Y_UNIPAY', 'Un ítem con NxM incompleto y precio Unipay muestra ambas promociones en orden'],
+    ['012', 'SKU_PESABLE_PCT_Y_UNIPAY', 'Con descuento y medio de pago el PPUM se muestra en ambos precios'],
+  ] as const) {
+    test(`TC-B2C44-APP-${n} · ${titulo} [Guest] (Android)`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
+      const cp = `TC-B2C44-APP-${n}`;
+      const carro = await armarCarro(screen, device, bundleId!, p, testData, cp, [[k, 1]]);
+      const it = deItem(await nodos(screen), sku(testData, k)).sort((a, b) => a.y - b.y || a.x - b.x);
+      exigirItem(it, k);
+      test.info().annotations.push({ type: 'ítem (orden vertical)', description: it.map((x) => `${x.type}:${x.label || x.id}@${x.y}`).join(' | ') });
+      await carro.capturarEvidencia(cp, 4, 'área de precio del ítem');
+      const y = (re: RegExp) => it.find((x) => re.test(x.label))?.y ?? -1;
+      const tagUnipay = it.find((x) => UNIPAY.test(x.label) || UNIPAY.test(x.id));
+      const precios = it.filter((x) => PRECIO.test(x.label));
+      const ppums = it.filter((x) => PPUM.test(x.label));
+      if (n === '009' || n === '012') {
+        expect.soft(y(/^\d+%$/) >= 0, 'badge «X%»').toBe(true);
+        expect.soft(!!tagUnipay, 'tag del medio de pago (Unipay) con ícono').toBe(true);
+        expect.soft(precios.length, 'precio con descuento y precio Unipay').toBeGreaterThanOrEqual(2);
+        expect.soft(ppums.length, 'PPUM en el precio con descuento y en el precio Unipay').toBeGreaterThanOrEqual(2);
+        if (n === '009') {
+          expect.soft(y(/^Antes:/) >= 0, '«Antes: $XX.XXX» tachado').toBe(true);
+          expect.soft(y(/^\d+%$/) < (tagUnipay?.y ?? -1) && (tagUnipay?.y ?? -1) < y(/^Antes:/), 'orden: badge % → tag Unipay → «Antes:»').toBe(true);
+        }
+      } else {
+        expect.soft(y(/c\/u$/) >= 0, 'precio «$X.XXX c/u»').toBe(true);
+        expect.soft(!!tagUnipay, 'tag del medio de pago (Unipay) con ícono y precio').toBe(true);
+        expect.soft(y(/Te faltan? \d+ para la promo/i) >= 0, 'mensaje rojo «Te faltan N para la promo»').toBe(true);
+        expect.soft(y(/c\/u$/) < (tagUnipay?.y ?? -1) && (tagUnipay?.y ?? -1) < y(/Te faltan? \d+ para la promo/i), 'orden: precio → tag Unipay → «Te faltan»').toBe(true);
+      }
+      await carro.capturarEvidencia(cp);
+    });
+  }
+  /** El ítem tiene que estar en el carro: si no, no hay nada que verificar. */
+  function exigirItem(it: Nodo[], k: string) { if (!it.length) throw BD(`{${k}} no quedó en el carro`); }
 
   for (const [n, titulo] of [['013', 'La tarjeta de subtotales muestra Subtotal y Subtotal con Unipay con su ícono'], ['014', 'El monto Subtotal con Unipay descuenta solo el ahorro de los ítems Unipay'], ['015', 'Los subtotales se recalculan al aumentar la cantidad de un ítem Unipay']] as const) {
     test(`TC-B2C44-APP-${n} · ${titulo} [Guest] (Android)`, async ({ screen, device, bundleId, plataforma: p, testData }) => {

@@ -5,7 +5,11 @@ import { token } from '../tests/support/testData';
 import { TabBar } from './pages/TabBar';
 import { tolerante } from './support/tolerante';
 import { agregarDesdePdp } from './support/invitadoConCarro';
-import { nodos, tiene, tocarEscalado, sesion } from './support/sesionOtp';
+import { nodos, tiene, tocarEscalado, sesion, esperarCodigo, ingresarCodigo } from './support/sesionOtp';
+import { NavBar } from './pages/NavBar';
+import { MetodoEntregaModal } from './pages/MetodoEntregaModal';
+import { cortarRed, restaurarRed } from './support/redApp';
+import { mas } from './support/carroEdicion';
 import { asegurarApp } from './support/appLista';
 import * as disp from './support/dispositivo';
 import { AMBAS } from './support/plataformaApp';
@@ -22,11 +26,12 @@ const correoDe = (td: any, k: string) => token(td, k)!.split('/')[0].trim();
 test.describe.configure({ timeout: 900000 });
 for (const PLATAFORMA of AMBAS) test.describe(`B2C-41 — Modal de sugeridos (${PLATAFORMA})`, () => {
   /** Sesión de la cuenta, carro con {SKU_VALID_001} x N y el carro abierto. */
-  async function carroListo(screen: Screen, p: any, cp: string, testData: any, cuentaToken: string, saludo: RegExp) {
+  async function carroListo(screen: Screen, p: any, cp: string, testData: any, cuentaToken: string, saludo: RegExp, retiro?: string) {
     await asegurarApp(screen);
     await sesion(screen, p, cp, correoDe(testData, cuentaToken), saludo);
     await tol(() => screen.getByTestId('tab-Home').tap());
     await pausa(3000);
+    if (retiro) await asegurarRetiro(screen, p, cp, correoDe(testData, cuentaToken), token(testData, retiro)!);
     const tabs = new TabBar(screen, p);
     if (await tabs.floatingPill.isVisible().catch(() => false)) {
       await tol(() => tabs.tapFloatingPill());
@@ -47,8 +52,30 @@ for (const PLATAFORMA of AMBAS) test.describe(`B2C-41 — Modal de sugeridos (${
     await tol(() => tabs.tapFloatingPill());
     await pausa(6000);
     // «+» de la fila del producto en el carro (720x1600): sube la cantidad hasta superar el mínimo de compra.
-    for (let u = 1; u < Number(token(testData, 'UNIDADES_SOBRE_MINIMO') ?? 11); u++) { await disp.tocarFijo(626, 421); await pausa(2000); }
+    // Antes era disp.tocarFijo(626, 421), medido en un 720x1600: en el Pixel 4 (1080x2280) no le pegaba al «+» (2026-12-31).
+    const sku = token(testData, 'SKU_VALID_001')!;
+    for (let u = 1; u < Number(token(testData, 'UNIDADES_SOBRE_MINIMO') ?? 11); u++) { await tol(() => mas(screen, sku).tap()); await pausa(1500); }
     await pausa(3000);
+  }
+
+  /**
+   * Precondición «Método de entrega activo» de una cuenta sin dirección (APP-002, plan de data 2026-12-31):
+   * activa Retiro en {TIENDA_RETIRO_001} desde el selector del header, como lo haría el cliente.
+   */
+  async function asegurarRetiro(screen: Screen, p: any, cp: string, correo: string, tienda: string) {
+    const corto = tienda.replace(/^Unimarc\s+/i, '');
+    const hdr = ((await screen.getByTestId('delivery-open').getText().catch(() => '')) || '').replace(/\s+/g, ' ').trim();
+    if (hdr.includes(corto)) return;
+    await tol(() => new NavBar(screen, p).tapMetodoDeEntrega());
+    const modal = await tol(() => new MetodoEntregaModal(screen, p).waitUntilReady());
+    await tol(() => modal.pestanaRetiro.tap()); await pausa(2500);
+    const desde = new Date(Date.now() - 30000);
+    await modal.elegirTienda(tienda, corto);
+    if (await screen.getByText('Autenticación requerida').first().waitFor({ state: 'visible', timeout: 20000 }).then(() => true, () => false)) {
+      await ingresarCodigo(screen, await esperarCodigo(cp, correo, desde)); await pausa(5000);
+    }
+    await pausa(3000);
+    await cap(cp, 'retiro-activo');
   }
 
   test(`TC-B2C41-APP-001 · Continuar con la entrega abre el modal de sugeridos cuando hay sugerencias [Logueado] (${PLATAFORMA})`, async ({ screen, device, bundleId, plataforma: p, testData }) => {
@@ -91,10 +118,18 @@ for (const PLATAFORMA of AMBAS) test.describe(`B2C-41 — Modal de sugeridos (${
   const cerrarModalYCarro = async (screen: Screen) => {
     for (let i = 0; i < 4; i++) { await disp.atras(); await pausa(1500); }
   };
-  const grupo = (titulo: string, cuenta: string, saludo: RegExp, cuerpo: (screen: Screen, p: any, td: any) => Promise<void>) =>
+  const grupo = (titulo: string, cuenta: string, saludo: RegExp, cuerpo: (screen: Screen, p: any, td: any) => Promise<void>, retiro?: string) =>
     test(titulo, async ({ screen, plataforma: p, testData }) => {
-      try { await carroListo(screen, p, `TC-B2C41-APP-${titulo.slice(0, 3)}`, testData, cuenta, saludo); }
-      catch (e) { await cap(`TC-B2C41-APP-${titulo.slice(0, 3)}`, 'fallo-armando-el-carro'); throw e; }
+      const cp = `TC-B2C41-APP-${titulo.slice(0, 3)}`;
+      try { await carroListo(screen, p, cp, testData, cuenta, saludo, retiro); }
+      catch (e) { await cap(cp, 'fallo-armando-el-carro'); throw e; }
+      // Precondición: subtotal ≥ {MONTO_MINIMO_COMPRA}. Si el carro sigue bajo el mínimo (tope «Máx» de la tienda), no hay caso.
+      const t = await textos(screen);
+      if (/^\d{3}$/.test(titulo.slice(0, 3)) && t.some((x) => /Te faltan \$|M[íi]nimo de compra \$/i.test(x))) {
+        await cap(cp, 'carro-bajo-el-minimo');
+        guardar(cp, 'PRECONDICION', `Carro bajo el mínimo de compra: ${t.filter((x) => /\$|M[áa]x/.test(x)).slice(0, 8).join(' | ')}.`);
+        return;
+      }
       await cuerpo(screen, p, testData);
     });
 
@@ -143,17 +178,61 @@ for (const PLATAFORMA of AMBAS) test.describe(`B2C-41 — Modal de sugeridos (${
     });
   });
 
-  const simple = (cp: string, cuenta: string, fn: (screen: Screen) => Promise<[boolean, string]>) =>
-    grupo(`${cp.slice(-3)} · ${cp}`, cuenta, /^\b$/, async (screen) => { await abrirModal(screen); await verif(cp, () => fn(screen)); });
+  const simple = (cp: string, cuenta: string, fn: (screen: Screen, td: any) => Promise<[boolean, string]>, retiro?: string) =>
+    grupo(`${cp.slice(-3)} · ${cp}`, cuenta, /^\b$/, async (screen, _p, td) => { await cap(cp, 'carro-listo'); await abrirModal(screen); await verif(cp, () => fn(screen, td)); }, retiro);
 
   simple('TC-B2C41-APP-002', 'COMPRADOR_SIN_SUGERENCIAS_USER', async (screen) => {
     await cap('TC-B2C41-APP-002', 'tras-continuar-con-la-entrega');
     const t = await textos(screen); const modal = t.some((x) => /Que no se te olviden/i.test(x));
-    return [!modal, `Modal «¡Que no se te olviden!» ${modal ? 'SE MUESTRA' : 'no se muestra'} (pestañas: ${(await pestanas(screen)).join(', ') || 'ninguna'}).`];
+    const paso = t.filter((x) => /Mis Env[ií]os|Mis Retiros|Datos de (entrega|retiro)|Retiro en tienda/i.test(x));
+    return [!modal && paso.length > 0, `Modal «¡Que no se te olviden!» ${modal ? 'SE MUESTRA' : 'no se muestra'} (pestañas: ${(await pestanas(screen)).join(', ') || 'ninguna'}). Pantalla siguiente: ${paso.join(' | ') || 'no identificada'} — textos: ${t.filter((x) => x.length < 40).slice(0, 12).join(' | ')}.`];
+  }, 'TIENDA_RETIRO_001');
+
+  // APP-011: el error de «Agregar» se induce con {HERRAMIENTA_PROXY_APP} = modo avión del emulador por adb.
+  simple('TC-B2C41-APP-011', 'COMPRADOR_USUALS_FAVORITOS_USER', async (screen, td) => {
+    const cp = 'TC-B2C41-APP-011';
+    const nAgregar = async () => (await textos(screen)).filter((x) => x === 'Agregar').length;
+    const enCarro = async () => (await textos(screen)).filter((x) => /^En carro$/i.test(x)).length;
+    const antesA = await nAgregar(); const antesC = await enCarro();
+    await cap(cp, 'modal-antes-de-agregar');
+    await cortarRed();
+    try {
+      await tol(() => screen.getByRole('button', { name: 'Agregar' }).first().tap());
+      let n = await nodos(screen);
+      for (let i = 0; i < 20 && !tiene(n, /No pudimos agregar/i); i++) { await pausa(1500); n = await nodos(screen); }
+      await cap(cp, 'toast-de-error');
+      const toast = n.find((x) => /No pudimos agregar/i.test(x.label))?.label ?? '';
+      await pausa(10000);
+      const n2 = await nodos(screen);
+      const sigue = tiene(n2, /No pudimos agregar/i);
+      const abierto = tiene(n2, /Que no se te olviden/i);
+      const cont = n2.some((x) => x.label === 'Continuar');
+      await cap(cp, 'toast-a-los-10-s');
+      let cerrado = false;
+      if (sigue && await screen.getByRole('button', { name: 'Cerrar aviso' }).first().tap().then(() => true, () => false)) {
+        await pausa(2000); cerrado = !tiene(await nodos(screen), /No pudimos agregar/i); await cap(cp, 'tras-la-x');
+      }
+      // El toast tapa la primera fila de tarjetas en el árbol: el «Agregar» se cuenta ya cerrado (2026-12-31).
+      const despA = await nAgregar(); const despC = await enCarro();
+      // «El carrito no se modifica»: con la red restaurada se cierra el modal y se leen los ítems del carro de fondo.
+      await restaurarRed(); await pausa(3000);
+      // Hay dos «Cerrar sugerencias»: el primero es el fondo (no cierra); el segundo es la X del modal.
+      await tol(() => screen.getByRole('button', { name: /^Cerrar sugerencias/ }).last().tap()); await pausa(5000);
+      const items = (await nodos(screen)).filter((x) => x.id.startsWith('cart-item-')).map((x) => x.id.replace('cart-item-', ''));
+      await cap(cp, 'carro-tras-cerrar-el-modal');
+      const sku = token(td, 'SKU_VALID_001')!;
+      const carroIgual = items.length === 1 && items[0] === sku;
+      const ok = /No pudimos agregar el producto al carro\. Int[ée]ntalo nuevamente\.?\s*\(?\[?CRT-024\]?\)?/i.test(toast) && sigue && cerrado && abierto && cont && despC === antesC && carroIgual;
+      return [ok, `Toast: «${toast || 'no apareció'}»; sigue visible a los 10 s: ${sigue}; la X lo cierra: ${cerrado}; modal abierto: ${abierto}; «Continuar» visible: ${cont}; tarjetas «En carro» antes/después: ${antesC}/${despC} (botones «Agregar» en el árbol ${antesA}/${despA}, informativo); ítems del carro tras cerrar el modal: ${items.join(', ') || 'ninguno'} (antes: solo ${sku}).`];
+    } finally {
+      await restaurarRed();
+    }
   });
   simple('TC-B2C41-APP-004', 'COMPRADOR_SOLO_USUALS_USER', async (screen) => {
+    // «Imperdibles» (B2C-308) no cuenta: la HU la deja fuera de alcance y la PO la dio por correcta (B2C-1410/1411 descartados).
     const ps = await pestanas(screen); await cap('TC-B2C41-APP-004', 'pestanas-del-modal');
-    return [ps.length === 1 && ps[0] === 'Lo que más compro', `Pestañas visibles: ${ps.join(', ') || 'ninguna'}.`];
+    const enAlcance = ps.filter((x) => x !== 'Imperdibles');
+    return [enAlcance.length === 1 && enAlcance[0] === 'Lo que más compro', `Pestañas visibles: ${ps.join(', ') || 'ninguna'} (en alcance: ${enAlcance.join(', ') || 'ninguna'}).`];
   });
   simple('TC-B2C41-APP-005', 'COMPRADOR_SOLO_FAVORITOS_USER', async (screen) => {
     const ps = await pestanas(screen); await cap('TC-B2C41-APP-005', 'pestanas-del-modal');

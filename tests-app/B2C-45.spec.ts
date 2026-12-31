@@ -9,6 +9,7 @@ import { nodos, sesion } from './support/sesionOtp';
 import { asegurarApp } from './support/appLista';
 import * as disp from './support/dispositivo';
 import { AMBAS } from './support/plataformaApp';
+import { cortarRed, restaurarRed } from './support/redApp';
 
 /**
  * B2C-45 — Instrucciones (comentarios) por producto en el carro (app nativa, Android, build v1.0.1).
@@ -36,24 +37,33 @@ const verif = async (cp: string, fn: () => Promise<[boolean, string]>) => {
   try { const [ok, obs] = await fn(); guardar(cp, ok ? 'Aprobado' : 'Rechazado', obs); }
   catch (e) { guardar(cp, 'ERROR', String(e).slice(0, 300)); }
 };
-const ocultarTeclado = async () => {
-  if ((await disp.tecladoVisible())) {
-    await disp.tocarFijo(564, 1557);
-    await pausa(1200);
+/**
+ * Antes tocaba (564, 1557), medido en un 720x1600: en el Pixel 4 abría «Choose input method», y ESC
+ * a veces cierra el modal entero. En el Pixel 4 los botones del modal (Agregar, Confirmar, Eliminar
+ * comentario) quedan sobre el teclado, así que solo se oculta si ninguno está en pantalla (2026-12-31).
+ */
+const ocultarTeclado = async (screen?: Screen) => {
+  if (!(await disp.tecladoVisible())) return;
+  if (screen) {
+    const t = await textos(screen);
+    if (t.some((x) => /^(Agregar|Confirmar|Eliminar comentario|S[ií], eliminar)$/.test(x))) return;
   }
+  await disp.tecla('escape');
+  await pausa(1200);
 };
 const resumen = (t: string[]) => t.filter((x) => !/^Notificaci|Timbre|Modo|^$/.test(x)).slice(0, 25).join(' | ');
 
 test.describe.configure({ timeout: 1500000 });
 for (const PLATAFORMA of AMBAS) test.describe(`B2C-45 — Instrucciones por producto (${PLATAFORMA})`, () => {
-  test('LOG · TC-B2C45-APP-001/002/003/004/005/007/008/009/010/011 (cuenta logueada)', async ({ screen, plataforma: p, testData }) => {
-    const T1 = token(testData, 'TEXTO_INSTRUCCION_001')!;
-    const T2 = token(testData, 'TEXTO_INSTRUCCION_002')!;
-    const TL = token(testData, 'TEXTO_INSTRUCCION_LARGO')!;
-    const T151 = token(testData, 'TEXTO_151_CARACTERES')!;
+  /** Sesión de {USER_AUTH_001}, carro vaciado y con {SKU_VALID_001}, y «Mi carro» abierto. */
+  async function carroLogueado(screen: Screen, p: any, testData: any, cp: string) {
     const correo = token(testData, 'USER_AUTH_001')!.split('/')[0].trim();
     await asegurarApp(screen);
-    await sesion(screen, p, 'TC-B2C45-APP-001', correo, /Karl|Comprador/i);
+    await sesion(screen, p, cp, correo, /Karl|Comprador/i);
+    // Tras el login puede quedar una pantalla intermedia (passkey, aviso): se espera el TabBar y, si no llega, se vuelve atrás.
+    for (let i = 0; i < 3 && !(await screen.getByTestId('tab-Home').waitFor({ state: 'visible', timeout: 10000 }).then(() => true, () => false)); i++) {
+      await disp.volver(); await pausa(2000);
+    }
     await tol(() => screen.getByTestId('tab-Home').tap());
     await pausa(3000);
     const tabs = new TabBar(screen, p);
@@ -69,7 +79,9 @@ for (const PLATAFORMA of AMBAS) test.describe(`B2C-45 — Instrucciones por prod
       await tol(() => disp.volver());
       await pausa(2000);
     }
-    await agregarDesdePdp(screen, p, token(testData, 'SKU_VALID_001')!).catch((e) => { if (!/no matching element/.test(String(e))) throw e; });
+    // La primera búsqueda tras el login puede tardar más de 30 s en pintar la SRP: un reintento.
+    const agregar = () => agregarDesdePdp(screen, p, token(testData, 'SKU_VALID_001')!).catch((e) => { if (!/no matching element/.test(String(e))) throw e; });
+    await agregar().catch(async (e) => { if (!/timed out/.test(String(e))) throw e; await disp.volver(); await pausa(2000); await agregar(); });
     for (let i = 0; i < 5 && !(await screen.getByTestId('tab-Home').isVisible().catch(() => false)); i++) { await tol(() => disp.volver()); await pausa(1500); }
     await tol(() => screen.getByTestId('tab-Home').tap());
     await pausa(3000);
@@ -77,6 +89,14 @@ for (const PLATAFORMA of AMBAS) test.describe(`B2C-45 — Instrucciones por prod
     await pausa(6000);
     // cierra el aviso de monto mínimo si tapa la fila
     await screen.getByRole('button', { name: /cerrar/i }).first().tap().catch(() => {});
+  }
+
+  test('LOG · TC-B2C45-APP-001/002/003/004/005/007/008/009/010/011 (cuenta logueada)', async ({ screen, plataforma: p, testData }) => {
+    const T1 = token(testData, 'TEXTO_INSTRUCCION_001')!;
+    const T2 = token(testData, 'TEXTO_INSTRUCCION_002')!;
+    const TL = token(testData, 'TEXTO_INSTRUCCION_LARGO')!;
+    const T151 = token(testData, 'TEXTO_151_CARACTERES')!;
+    await carroLogueado(screen, p, testData, 'TC-B2C45-APP-001');
 
     const campo = () => disp.campoDeTexto(screen).first();
     const escribir = async (txt: string) => { await tol(() => campo().tap()); await pausa(800); await tol(() => campo().fill(txt)); await pausa(1500); };
@@ -103,13 +123,16 @@ for (const PLATAFORMA of AMBAS) test.describe(`B2C-45 — Instrucciones por prod
       return [t.some((x) => x.startsWith('150/150')), `Texto de ${T151.length} caracteres; contadores vistos: ${t.filter((x) => /^\d+\/150/.test(x)).join(', ') || 'ninguno'}.`];
     });
     await verif('TC-B2C45-APP-004', async () => {
-      await escribir(T1); await ocultarTeclado();
+      await escribir(T1); await ocultarTeclado(screen);
       await tol(() => screen.getByRole('button', { name: 'Agregar' }).first().tap());
       await pausa(1500); await cap('TC-B2C45-APP-004', 'guardando');
       await pausa(2500); await cap('TC-B2C45-APP-004', 'shelf-con-la-nota');
       const t = await textos(screen);
       const nota = t.find((x) => /^Nota:/.test(x));
-      return [await sinModal() && !!nota && t.some((x) => /Editar instrucciones/.test(x)) && t.some((x) => /instrucci[oó]n fue agregada/i.test(x)), `Nota en el shelf: «${nota}»; toast visible: ${t.some((x) => /instrucci[oó]n fue agregada/i.test(x))}.`];
+      const toast = t.find((x) => /instrucci[oó]n fue agregada/i.test(x));
+      // {TEXTO_INSTRUCCION_001} tiene ≤ 30 caracteres: la nota se ve completa, sin truncar.
+      const notaOk = (nota ?? '').replace(/\s+/g, ' ').trim() === `Nota: ${T1}`;
+      return [await sinModal() && notaOk && t.some((x) => /Editar instrucciones/.test(x)) && /^Tu instrucci[oó]n fue agregada con [ée]xito\.?$/.test(toast ?? ''), `Modal cerrado: ${await sinModal()}; nota en el shelf: «${nota}» (esperada «Nota: ${T1}»); «Editar instrucciones»: ${t.some((x) => /Editar instrucciones/.test(x))}; toast: «${toast ?? 'no visible'}».`];
     });
     await pausa(5000);
     await verif('TC-B2C45-APP-007', async () => {
@@ -120,7 +143,7 @@ for (const PLATAFORMA of AMBAS) test.describe(`B2C-45 — Instrucciones por prod
       return [campoTxt === T1 && t.some((x) => /Confirmar/.test(x)) && t.some((x) => /Eliminar comentario/.test(x)), `Campo precargado: «${campoTxt}»; contador: ${t.filter((x) => /^\d+\/150/.test(x)).join(', ')}; botones: ${t.filter((x) => /Confirmar|Eliminar comentario/.test(x)).join(', ')}.`];
     });
     await verif('TC-B2C45-APP-008', async () => {
-      await escribir(T2); await ocultarTeclado();
+      await escribir(T2); await ocultarTeclado(screen);
       await tol(() => screen.getByRole('button', { name: 'Confirmar' }).first().tap());
       await pausa(1500); await cap('TC-B2C45-APP-008', 'actualizando');
       await pausa(2500); await cap('TC-B2C45-APP-008', 'shelf-con-la-nota-nueva');
@@ -142,7 +165,7 @@ for (const PLATAFORMA of AMBAS) test.describe(`B2C-45 — Instrucciones por prod
       return [campoTxt === T2, `Campo tras «No, gracias»: «${campoTxt}».`];
     });
     await verif('TC-B2C45-APP-010', async () => {
-      await ocultarTeclado();
+      await ocultarTeclado(screen);
       await tol(() => screen.getByText(/Eliminar comentario/).first().tap()); await pausa(3000);
       await tol(() => screen.getByText(/S[ií], eliminar/).first().tap());
       await pausa(1500); await cap('TC-B2C45-APP-010', 'eliminando');
@@ -153,12 +176,92 @@ for (const PLATAFORMA of AMBAS) test.describe(`B2C-45 — Instrucciones por prod
     await pausa(5000);
     await verif('TC-B2C45-APP-005', async () => {
       await tol(() => screen.getByText(/^Agregar instrucciones$/).first().tap()); await pausa(3000);
-      await escribir(TL); await ocultarTeclado();
+      await escribir(TL); await ocultarTeclado(screen);
       await tol(() => screen.getByRole('button', { name: 'Agregar' }).first().tap());
       await pausa(4000); await cap('TC-B2C45-APP-005', 'shelf-con-nota-truncada');
       const nota = (await textos(screen)).find((x) => /^Nota:/.test(x)) ?? '';
       const esp = `Nota: ${TL.slice(0, 30)}…`;
       return [nota.replace(/\s+/g, ' ') === esp, `Nota en el shelf: «${nota}»; esperada «${esp}».`];
+    });
+  });
+
+  // --- Errores al guardar, editar y eliminar ({HERRAMIENTA_PROXY_APP} = modo avión del emulador por adb,
+  // justo antes de la acción que llama a {COMENTARIO_API_ENDPOINT}; la red se restaura siempre). 2026-12-31.
+  test('ERR · TC-B2C45-APP-012/013/014 (cuenta logueada, error de red)', async ({ screen, plataforma: p, testData }) => {
+    const T1 = token(testData, 'TEXTO_INSTRUCCION_001')!;
+    const T2 = token(testData, 'TEXTO_INSTRUCCION_002')!;
+    await carroLogueado(screen, p, testData, 'TC-B2C45-APP-012');
+    const campo = () => disp.campoDeTexto(screen).first();
+    const escribir = async (txt: string) => { await tol(() => campo().tap()); await pausa(800); await tol(() => campo().fill(txt)); await pausa(1500); };
+    const sinModal = async () => !(await textos(screen)).some((x) => /algo en especial/i.test(x));
+    const nota = async () => ((await textos(screen)).find((x) => /^Nota:/.test(x)) ?? '').replace(/\s+/g, ' ').trim();
+    /** Corta la red, ejecuta la acción y espera el toast de error (30 s); lo observa 10 s y lo cierra con la X. */
+    const conError = async (cp: string, re: RegExp, accion: () => Promise<void>) => {
+      await cortarRed();
+      try {
+        await accion();
+        let t: string[] = [];
+        for (let i = 0; i < 20 && !t.some((x) => re.test(x)); i++) { await pausa(1500); t = await textos(screen); }
+        await cap(cp, 'toast-de-error');
+        const toast = t.find((x) => re.test(x)) ?? '';
+        const modalCerrado = await sinModal();
+        const notaAhora = await nota();
+        const agregarVisible = t.some((x) => /^Agregar instrucciones$/.test(x));
+        await pausa(10000);
+        const sigue = (await textos(screen)).some((x) => re.test(x));
+        await cap(cp, 'toast-a-los-10-s');
+        let cerrado = false;
+        if (sigue && await screen.getByRole('button', { name: 'Cerrar aviso' }).last().tap().then(() => true, () => false)) {
+          await pausa(2000); cerrado = !(await textos(screen)).some((x) => re.test(x)); await cap(cp, 'tras-la-x');
+        }
+        return { toast, modalCerrado, notaAhora, agregarVisible, sigue, cerrado };
+      } finally {
+        await restaurarRed(); await pausa(3000);
+      }
+    };
+
+    // Precondición: el ítem sin instrucciones (el carro se vació y se volvió a agregar el SKU).
+    await verif('TC-B2C45-APP-012', async () => {
+      await tol(() => screen.getByText(/^Agregar instrucciones$/).first().tap()); await pausa(3000);
+      await escribir(T1); await ocultarTeclado(screen);
+      await cap('TC-B2C45-APP-012', 'modal-con-la-instruccion');
+      const r = await conError('TC-B2C45-APP-012', /No pudimos agregar tu comentario/i, () => tol(() => screen.getByRole('button', { name: 'Agregar' }).first().tap()));
+      const ok = /^No pudimos agregar tu comentario\. Vuelve a intentarlo\.?\s*[\[(]?CRT-026[\])]?$/i.test(r.toast) && r.modalCerrado && r.agregarVisible && !r.notaAhora && r.sigue && r.cerrado;
+      return [ok, `Toast: «${r.toast || 'no apareció'}»; modal cerrado: ${r.modalCerrado}; shelf con «Agregar instrucciones»: ${r.agregarVisible}; nota: «${r.notaAhora || 'ninguna'}»; sigue a los 10 s: ${r.sigue}; la X lo cierra: ${r.cerrado}.`];
+    });
+
+    // Precondición de 013/014: el ítem con {TEXTO_INSTRUCCION_001} guardada (con red).
+    for (let i = 0; i < 3 && !(await sinModal()); i++) { await disp.volver(); await pausa(1500); }
+    if (!(await nota())) {
+      await tol(() => screen.getByText(/^Agregar instrucciones$/).first().tap()); await pausa(3000);
+      await escribir(T1); await ocultarTeclado(screen);
+      await tol(() => screen.getByRole('button', { name: 'Agregar' }).first().tap()); await pausa(6000);
+    }
+    const notaBase = await nota();
+    await cap('TC-B2C45-APP-014', 'shelf-con-la-instruccion-guardada');
+    if (notaBase !== `Nota: ${T1}`) {
+      for (const cp of ['TC-B2C45-APP-014', 'TC-B2C45-APP-013']) guardar(cp, 'PRECONDICION', `No se pudo dejar guardada la instrucción: nota en el shelf «${notaBase || 'ninguna'}».`);
+      return;
+    }
+
+    await verif('TC-B2C45-APP-014', async () => {
+      await tol(() => screen.getByText(/Editar instrucciones/).first().tap()); await pausa(3000);
+      await escribir(T2); await ocultarTeclado(screen);
+      await cap('TC-B2C45-APP-014', 'modal-de-edicion-con-el-texto-nuevo');
+      const r = await conError('TC-B2C45-APP-014', /No pudimos editar tu comentario/i, () => tol(() => screen.getByRole('button', { name: 'Confirmar' }).first().tap()));
+      const ok = /^No pudimos editar tu comentario\. Int[ée]ntalo nuevamente\.?\s*[\[(]?CRT-075[\])]?$/i.test(r.toast) && r.modalCerrado && r.notaAhora === `Nota: ${T1}` && r.sigue && r.cerrado;
+      return [ok, `Toast: «${r.toast || 'no apareció'}»; modal cerrado: ${r.modalCerrado}; nota en el shelf: «${r.notaAhora || 'ninguna'}» (esperada «Nota: ${T1}»); sigue a los 10 s: ${r.sigue}; la X lo cierra: ${r.cerrado}.`];
+    });
+    for (let i = 0; i < 3 && !(await sinModal()); i++) { await disp.volver(); await pausa(1500); }
+
+    await verif('TC-B2C45-APP-013', async () => {
+      await tol(() => screen.getByText(/Editar instrucciones/).first().tap()); await pausa(3000);
+      await ocultarTeclado(screen);
+      await tol(() => screen.getByText(/Eliminar comentario/).first().tap()); await pausa(3000);
+      await cap('TC-B2C45-APP-013', 'confirmacion-eliminar-comentario');
+      const r = await conError('TC-B2C45-APP-013', /No pudimos eliminar tu comentario/i, () => tol(() => screen.getByText(/S[ií], eliminar/).first().tap()));
+      const ok = /^No pudimos eliminar tu comentario\. Int[ée]ntalo nuevamente\.?\s*[\[(]?CRT-027[\])]?$/i.test(r.toast) && r.modalCerrado && r.notaAhora === `Nota: ${T1}` && r.sigue && r.cerrado;
+      return [ok, `Toast: «${r.toast || 'no apareció'}»; modal cerrado: ${r.modalCerrado}; nota en el shelf: «${r.notaAhora || 'ninguna'}» (debe permanecer «Nota: ${T1}»); sigue a los 10 s: ${r.sigue}; la X lo cierra: ${r.cerrado}.`];
     });
   });
 
@@ -174,7 +277,7 @@ for (const PLATAFORMA of AMBAS) test.describe(`B2C-45 — Instrucciones por prod
       await cap('TC-B2C45-APP-006', 'modal-de-nuevo-comentario-invitado');
       const campo = disp.campoDeTexto(screen).first();
       await tol(() => campo.tap()); await pausa(800); await tol(() => campo.fill(T1)); await pausa(1500);
-      await ocultarTeclado();
+      await ocultarTeclado(screen);
       await tol(() => screen.getByRole('button', { name: 'Agregar' }).first().tap());
       await pausa(1500); await cap('TC-B2C45-APP-006', 'guardando');
       const t = await textos(screen); const nota = t.find((x) => /^Nota:/.test(x));

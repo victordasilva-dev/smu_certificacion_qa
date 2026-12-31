@@ -252,6 +252,8 @@ const TECLAS = {
   borrar: { android: 'KEYCODE_DEL', ios: 'backspace' },
   enter: { android: 'KEYCODE_ENTER', ios: 'enter' },
   fin: { android: 'KEYCODE_MOVE_END', ios: 'cmd+right' },
+  /** Android: oculta el teclado sin cerrar el modal que lo abrió (BACK sí lo cierra). B2C-45, 2026-12-31. */
+  escape: { android: 'KEYCODE_ESCAPE', ios: 'escape' },
 } as const;
 export type Tecla = keyof typeof TECLAS | `${number}`;
 
